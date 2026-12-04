@@ -198,21 +198,44 @@ async def save_draft_to_gmail(
 
     tokens = json.loads(decrypt(llm.encrypted_gmail_token))
     access_token = tokens.get("access_token", "")
-    if int(tokens.get("expires_at", 0)) <= int(time.time()):
-        refresh_tok = tokens.get("refresh_token", "")
-        if not refresh_tok:
-            raise HTTPException(status_code=401, detail="Gmail session expired. Please reconnect Gmail in Settings.")
-        tokens = await refresh_access_token(refresh_tok)
-        access_token = tokens["access_token"]
-        llm.encrypted_gmail_token = encrypt(json.dumps(tokens))
-        await db.commit()
+    import httpx
 
-    created = await create_gmail_draft(
-        access_token,
-        to_email=body.to_email,
-        subject=body.subject,
-        body=body.body,
-    )
+    try:
+        if int(tokens.get("expires_at", 0)) <= int(time.time()):
+            refresh_tok = tokens.get("refresh_token", "")
+            if not refresh_tok:
+                raise HTTPException(status_code=401, detail="Gmail session expired. Please reconnect Gmail in Settings.")
+            tokens = await refresh_access_token(refresh_tok)
+            access_token = tokens["access_token"]
+            llm.encrypted_gmail_token = encrypt(json.dumps(tokens))
+            await db.commit()
+
+        created = await create_gmail_draft(
+            access_token,
+            to_email=body.to_email,
+            subject=body.subject,
+            body=body.body,
+        )
+    except httpx.HTTPStatusError as exc:
+        detail_msg = ""
+        try:
+            detail_msg = exc.response.json().get("error", {}).get("message", "")
+        except Exception:
+            detail_msg = exc.response.text[:200]
+        status_code = exc.response.status_code
+        if status_code == 403:
+            if "not been used in project" in detail_msg or "disabled" in detail_msg.lower():
+                raise HTTPException(
+                    status_code=403,
+                    detail="Gmail API is not enabled in your Google Cloud project. Enable 'Gmail API' in Google Cloud Console → APIs & Services → Library.",
+                )
+            raise HTTPException(
+                status_code=403,
+                detail=f"Gmail permission denied: {detail_msg or 'insufficient scope'}. Disconnect & reconnect Gmail in Settings and allow draft access.",
+            )
+        if status_code == 401:
+            raise HTTPException(status_code=401, detail="Gmail authorization expired. Please reconnect Gmail in Settings.")
+        raise HTTPException(status_code=502, detail=f"Gmail API error ({status_code}): {detail_msg or 'request failed'}")
     return {
         "draft_id": created.get("id"),
         "gmail_email": llm.gmail_email,
