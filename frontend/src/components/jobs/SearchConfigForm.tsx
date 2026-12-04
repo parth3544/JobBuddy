@@ -8,7 +8,7 @@ import { StatusBadge, STATUS_COLORS } from "@/components/StatusBadge";
 import { ViewedFilter } from "@/components/ViewedFilter";
 import { TagInput, UrlListInput, Button, AlertMessage } from "@/components/ui";
 import { formatDate, toUtcMs, detectLevel, LEVEL_LABELS, LEVEL_COLORS, SOURCE_LABELS, VERDICT_STYLE, VERDICT_LABEL } from "@/lib/utils";
-import { filterAvailableJobs, sortAvailableJobs, primaryCity, wordMatchScore, toggleInList, SortMode, ViewedFilterMode } from "@/lib/jobFilters";
+import { filterAvailableJobs, sortAvailableJobs, primaryCity, wordMatchScore, toggleInList, splitConfigLocations, SortMode, ViewedFilterMode } from "@/lib/jobFilters";
 import { useViewedJobs } from "@/hooks/useViewedJobs";
 
 const EXPERIENCE_OPTIONS = [
@@ -166,18 +166,24 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
           tagColor="blue"
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="space-y-4">
+          <TagInput
+            label="Locations"
+            hint='Add one or more cities, states, or countries (e.g. "Bengaluru", "Gurugram", "San Francisco, CA"). Leave empty for any location.'
+            placeholder="Bengaluru, India"
+            tags={splitConfigLocations(form.location)}
+            onAdd={(loc) => {
+              const existing = splitConfigLocations(form.location);
+              if (existing.some((x) => x.toLowerCase() === loc.toLowerCase())) return;
+              setForm((f) => ({ ...f, location: [...existing, loc].join("; ") }));
+            }}
+            onRemove={(loc) => {
+              const next = splitConfigLocations(form.location).filter((x) => x !== loc);
+              setForm((f) => ({ ...f, location: next.length ? next.join("; ") : null }));
+            }}
+            tagColor="blue"
+          />
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Location</label>
-            <input
-              type="text"
-              value={form.location ?? ""}
-              onChange={(e) => setForm((f) => ({ ...f, location: e.target.value || null }))}
-              placeholder="San Francisco, CA"
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-          <div className="flex items-end pb-2">
             <label className="flex items-center gap-2 cursor-pointer text-sm text-gray-700 select-none">
               <input
                 type="checkbox"

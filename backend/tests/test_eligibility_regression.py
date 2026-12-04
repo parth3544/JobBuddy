@@ -88,3 +88,16 @@ def test_senior_title_beats_junior_years_range():
     assert _check_experience_level("2-6 years", SimpleNamespace(experience_levels=["senior"]), title)[0]
     # No stated level in the title: the years still decide.
     assert resolve_level("Software Engineer", "2-6 years") == "junior"
+
+
+def test_multiple_configured_locations_match_any_target():
+    from app.worker.location_matcher import location_matches_config, split_config_locations
+
+    assert split_config_locations("San Francisco, CA; Bengaluru; Gurugram") == [
+        "San Francisco, CA",
+        "Bengaluru",
+        "Gurugram",
+    ]
+    assert location_matches_config("Bengaluru, Karnataka", "Gurugram; Bengaluru", allow_network=False)[0]
+    assert location_matches_config("Gurugram, India", "Gurugram; Bengaluru", allow_network=False)[0]
+    assert not location_matches_config("Austin, Texas", "Gurugram; Bengaluru", allow_network=False)[0]

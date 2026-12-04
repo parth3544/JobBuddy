@@ -46,7 +46,7 @@ from app.worker.job_filters import (
     detect_level, is_garbage_title, location_is_foreign_for_config,
     experience_to_level,
 )
-from app.worker.location_matcher import location_matches_config
+from app.worker.location_matcher import location_matches_config, split_config_locations
 from app.worker.job_filters import resolve_level
 from app.config import settings
 from app.services.autopilot_policy import (
@@ -315,14 +315,14 @@ def search_linkedin_jobs_task(self, user_id: str) -> dict:
     return {"found": len(listings), "staged": len(new_ids)}
 
 
-def _scrape_platform(platform: str, cfg, db) -> list:
-    """Run the scraper for one platform. Returns raw listings."""
+def _scrape_platform_for_location(platform: str, cfg, db, target_location: str | None) -> list:
+    """Run the scraper for one platform and one target location. Returns raw listings."""
     search_days: int = getattr(cfg, "search_days", 7) or 7
 
     if platform == "linkedin":
         return linkedin_search(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             experience_levels=cfg.experience_levels,
             remote_only=bool(cfg.remote_only),
             max_results=100,
@@ -331,7 +331,7 @@ def _scrape_platform(platform: str, cfg, db) -> list:
     if platform == "internshala":
         return internshala_scraper.search_jobs(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             job_types=cfg.job_types or [],
             remote_only=cfg.remote_only,
             salary_min=cfg.salary_min,
@@ -351,7 +351,7 @@ def _scrape_platform(platform: str, cfg, db) -> list:
             acciojobs_token = _decrypt(llm_row.encrypted_acciojobs_token)
         return acciojobs_scraper.search_jobs(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             max_results=50,
             experience_levels=cfg.experience_levels or [],
             session_token=acciojobs_token,
@@ -359,7 +359,7 @@ def _scrape_platform(platform: str, cfg, db) -> list:
     if platform == "naukri":
         return naukri_scraper.search_jobs(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             max_results=50,
             experience_levels=cfg.experience_levels or [],
             remote_preferred=bool(cfg.remote_only),
@@ -377,7 +377,7 @@ def _scrape_platform(platform: str, cfg, db) -> list:
             _serp_key = _decrypt(_llm.encrypted_serpapi_key)
         return indeed_scraper.search_jobs(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             max_results=50,
             remote_only=bool(cfg.remote_only),
             experience_levels=cfg.experience_levels or [],
@@ -395,7 +395,7 @@ def _scrape_platform(platform: str, cfg, db) -> list:
             _wf_token = _decrypt(_llm.encrypted_wellfound_token)
         return wellfound_scraper.search_jobs(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             max_results=50,
             experience_levels=cfg.experience_levels or [],
             remote_preferred=bool(cfg.remote_only),
@@ -404,19 +404,19 @@ def _scrape_platform(platform: str, cfg, db) -> list:
     if platform == "ycombinator":
         return startup_scrapers.search_ycombinator(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             remote_only=bool(cfg.remote_only),
         )
     if platform == "remoteok":
         return startup_scrapers.search_remoteok(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             remote_only=bool(cfg.remote_only),
         )
     if platform == "himalayas":
         return startup_scrapers.search_himalayas(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             remote_only=bool(cfg.remote_only),
         )
     if platform == "google":
@@ -430,7 +430,7 @@ def _scrape_platform(platform: str, cfg, db) -> list:
             serpapi_key = _decrypt(llm_row.encrypted_serpapi_key)
         return google_jobs_scraper.search_jobs(
             keywords=cfg.keywords,
-            location=cfg.location,
+            location=target_location,
             max_results=25,
             serpapi_key=serpapi_key,
             experience_levels=cfg.experience_levels or [],
@@ -438,6 +438,25 @@ def _scrape_platform(platform: str, cfg, db) -> list:
             search_days=search_days,
         )
     return []  # unknown / not-yet-supported platform
+
+
+def _scrape_platform(platform: str, cfg, db) -> list:
+    """Run the scraper for one platform across all configured locations."""
+    locations = split_config_locations(cfg.location) or [None]
+    if len(locations) == 1:
+        return _scrape_platform_for_location(platform, cfg, db, locations[0])
+
+    combined: list = []
+    seen_urls: set[str] = set()
+    for loc in locations:
+        for item in _scrape_platform_for_location(platform, cfg, db, loc):
+            url = item.get("job_url") if isinstance(item, dict) else getattr(item, "job_url", None)
+            if url and url in seen_urls:
+                continue
+            if url:
+                seen_urls.add(url)
+            combined.append(item)
+    return combined
 
 
 # ── Problem 3 fix: each platform runs as its own Celery task so they execute in

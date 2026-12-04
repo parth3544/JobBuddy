@@ -67,6 +67,15 @@ function levenshteinRatio(a: string, b: string): number {
   return 1 - dp[a.length][b.length] / maxLen;
 }
 
+export function splitConfigLocations(cfgLocation: string | null | undefined): string[] {
+  const raw = (cfgLocation ?? "").trim();
+  if (!raw) return [];
+  return raw
+    .split(/[;|•●]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 /**
  * Pure client-side fallback for location filtering (no static city lists).
  * Full dynamic geographic/metro matching runs server-side via Nominatim in location_matcher.py.
@@ -77,17 +86,19 @@ export function locationMatchesConfig(
   remoteOnly = false,
 ): boolean {
   const loc = (jobLocation ?? "").trim();
-  const cfgLoc = (cfgLocation ?? "").trim();
+  const cfgTargets = splitConfigLocations(cfgLocation);
   const isRemoteJob = /\b(remote|work\s+from\s+home|wfh|anywhere)\b/i.test(loc);
 
   if (remoteOnly) return Boolean(loc) && isRemoteJob;
-  if (!cfgLoc || !loc || isRemoteJob) return true;
+  if (cfgTargets.length === 0 || !loc || isRemoteJob) return true;
 
-  const cfgTokens = extractLocationTokens(cfgLoc);
   const jobTokens = extractLocationTokens(loc);
-  for (const ct of cfgTokens) {
-    for (const jt of jobTokens) {
-      if (ct === jt || levenshteinRatio(ct, jt) >= 0.8) return true;
+  for (const target of cfgTargets) {
+    const cfgTokens = extractLocationTokens(target);
+    for (const ct of cfgTokens) {
+      for (const jt of jobTokens) {
+        if (ct === jt || levenshteinRatio(ct, jt) >= 0.8) return true;
+      }
     }
   }
   return false;

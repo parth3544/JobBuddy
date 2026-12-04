@@ -7,6 +7,7 @@ import {
   parseSalaryNum,
   toggleInList,
   locationMatchesConfig,
+  splitConfigLocations,
   JobFilterCriteria,
 } from "@/lib/jobFilters";
 
@@ -103,5 +104,16 @@ describe("jobFilters", () => {
   it("respects remoteOnly when enabled", () => {
     expect(locationMatchesConfig("Remote (India)", "Gurugram", true)).toBe(true);
     expect(locationMatchesConfig("Gurugram, India", "Gurugram", true)).toBe(false);
+  });
+
+  it("supports multiple semicolon-separated locations while preserving commas", () => {
+    expect(splitConfigLocations("San Francisco, CA; Bengaluru; Gurugram")).toEqual([
+      "San Francisco, CA",
+      "Bengaluru",
+      "Gurugram",
+    ]);
+    expect(locationMatchesConfig("Bengaluru, India", "Gurugram; Bengaluru")).toBe(true);
+    expect(locationMatchesConfig("Gurugram, India", "Gurugram; Bengaluru")).toBe(true);
+    expect(locationMatchesConfig("Mumbai, India", "Gurugram; Bengaluru")).toBe(false);
   });
 });

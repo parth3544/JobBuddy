@@ -259,33 +259,22 @@ def _match_single_location(
     return False, f"location {loc!r} does not match configured {cfg_loc!r}"
 
 
-def location_matches_config(
-    job_location: str | None,
-    cfg_location: str | None,
-    remote_only: bool = False,
+def split_config_locations(cfg_location: str | None) -> list[str]:
+    """Split a semicolon/pipe/bullet-delimited config location string into targets.
+
+    Preserves commas inside a single location like ``"San Francisco, CA"``.
+    """
+    raw = (cfg_location or "").strip()
+    if not raw:
+        return []
+    return [part.strip() for part in re.split(r"[;|•●]+", raw) if part.strip()]
+
+
+def _match_against_single_config(
+    loc: str,
+    cfg_loc: str,
     allow_network: bool = True,
 ) -> tuple[bool, str]:
-    """
-    Dynamically check whether a job's location matches the user's SearchConfig.
-
-    allow_network=False (API read path): job places are judged from local rules
-    and the shared geocode cache only; a place that cannot be judged offline is
-    kept, because the worker already checked it when it saved the job.
-    """
-    loc = (job_location or "").strip()
-    cfg_loc = (cfg_location or "").strip()
-    is_remote_job = bool(_REMOTE_RE.search(loc)) if loc else False
-
-    if remote_only:
-        if not loc or not is_remote_job:
-            return False, f"location {loc!r} is not remote (remote_only=True)"
-        return True, "ok"
-
-    if not cfg_loc or not loc:
-        return True, "ok"
-
-    # Split multi-location postings (e.g. "San Francisco, CA • New York, NY") and
-    # pass if ANY listed place matches the user's configured location.
     cfg_tokens = _extract_tokens(cfg_loc)
     segments = [s.strip() for s in re.split(r"[•●|;/]+", loc) if s.strip()]
     if not segments:
@@ -297,6 +286,44 @@ def location_matches_config(
             ok, reason = _match_remote_segment(seg, cfg_loc, cfg_tokens, allow_network)
         else:
             ok, reason = _match_single_location(seg, cfg_loc, cfg_tokens, allow_network)
+        if ok:
+            return True, "ok"
+        last_reason = reason
+
+    return False, last_reason
+
+
+def location_matches_config(
+    job_location: str | None,
+    cfg_location: str | None,
+    remote_only: bool = False,
+    allow_network: bool = True,
+) -> tuple[bool, str]:
+    """
+    Dynamically check whether a job's location matches the user's SearchConfig.
+
+    Supports multiple configured locations separated by `;` (or `|`, `•`, `●`)
+    and passes if ANY configured location matches.
+
+    allow_network=False (API read path): job places are judged from local rules
+    and the shared geocode cache only; a place that cannot be judged offline is
+    kept, because the worker already checked it when it saved the job.
+    """
+    loc = (job_location or "").strip()
+    cfg_targets = split_config_locations(cfg_location)
+    is_remote_job = bool(_REMOTE_RE.search(loc)) if loc else False
+
+    if remote_only:
+        if not loc or not is_remote_job:
+            return False, f"location {loc!r} is not remote (remote_only=True)"
+        return True, "ok"
+
+    if not cfg_targets or not loc:
+        return True, "ok"
+
+    last_reason = f"location {loc!r} does not match configured {cfg_location!r}"
+    for target in cfg_targets:
+        ok, reason = _match_against_single_config(loc, target, allow_network=allow_network)
         if ok:
             return True, "ok"
         last_reason = reason
