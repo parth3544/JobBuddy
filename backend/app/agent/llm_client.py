@@ -27,6 +27,36 @@ PROVIDER_DEFAULT_MODELS = {
     "gemini": "gemini-2.5-flash",  # Best available on free-tier AI Studio keys
 }
 
+# Gemini models a free AI Studio key can normally call, best first. Used to pick
+# a working model when the saved one is not available on the user's plan.
+GEMINI_FREE_TIER_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+]
+
+# Shut down by Google. A saved id from this set always fails with 404, so it is
+# mapped to the default instead of breaking every AI call.
+RETIRED_GEMINI_MODELS = {
+    "gemini-pro", "gemini-1.0-pro", "gemini-1.0-pro-latest", "gemini-pro-vision",
+    "gemini-1.5-flash", "gemini-1.5-flash-latest", "gemini-1.5-flash-8b",
+    "gemini-1.5-pro", "gemini-1.5-pro-latest",
+}
+
+
+def normalize_model_id(model: str | None) -> str:
+    """'models/gemini-2.5-flash' -> 'gemini-2.5-flash'."""
+    return (model or "").strip().removeprefix("models/")
+
+
+def effective_model(provider: str, model_name: str | None) -> str:
+    """The model id we actually call: saved id, unless empty or retired."""
+    model = normalize_model_id(model_name)
+    if not model or (provider == "gemini" and model in RETIRED_GEMINI_MODELS):
+        return PROVIDER_DEFAULT_MODELS.get(provider, "")
+    return model
+
 # ─── Per-key quota circuit breaker ────────────────────────────────────────────
 # Keyed by first 8 chars of API key (enough to distinguish keys, not expose them).
 # When a 429 is hit, we record when we can retry. All subsequent calls for that
@@ -74,9 +104,55 @@ def extract_retry_seconds(error_str: str) -> int:
     return int(float(m.group(1))) if m else 60  # default 60s cooldown
 
 
+# A 429 whose quota limit is 0 is not "try later": the model is simply not in
+# the key's plan (e.g. gemini-2.5-pro on many free keys). Retrying or rotating
+# keys cannot fix it, so it must not be treated as a temporary quota error.
+_LIMIT_ZERO_RE = re.compile(r"limit[\"']?\s*[:=]\s*0\b", re.I)
+
+
+def is_model_unavailable_error(text: str) -> bool:
+    t = text.lower()
+    if "404" in t or "not_found" in t or "is not found" in t or "not supported for generatecontent" in t:
+        return "model" in t
+    if ("429" in t or "resource_exhausted" in t or "quota" in t) and _LIMIT_ZERO_RE.search(text):
+        return True
+    return False
+
+
 def is_quota_error(exc: Exception) -> bool:
-    err_lower = str(exc).lower()
+    text = str(exc)
+    if is_model_unavailable_error(text):
+        return False
+    err_lower = text.lower()
     return any(t in err_lower for t in _QUOTA_ERROR_TERMS)
+
+
+def classify_llm_error(error: Exception | str) -> dict:
+    """
+    Turn a provider error into a plain-English result for the UI.
+    kind: "invalid_key" | "model_unavailable" | "quota" | "error"
+    """
+    text = str(error)
+    low = text.lower()
+    if (
+        "api_key_invalid" in low or "api key not valid" in low or "invalid api key" in low
+        or "incorrect api key" in low or "invalid x-api-key" in low or "authentication_error" in low
+        or ("401" in low and "unauthorized" in low)
+    ):
+        return {"kind": "invalid_key", "message": "This API key is not valid. Copy it again from your provider and save it.",
+                "retry_after_seconds": None}
+    if "permission_denied" in low or ("403" in low and "permission" in low):
+        return {"kind": "invalid_key",
+                "message": "This key has no access to the API. Enable the Generative Language API for it, or create a new key in Google AI Studio.",
+                "retry_after_seconds": None}
+    if is_model_unavailable_error(text):
+        return {"kind": "model_unavailable", "message": "This model is not available on your plan.",
+                "retry_after_seconds": None}
+    if any(t in low for t in _QUOTA_ERROR_TERMS):
+        secs = extract_retry_seconds(text)
+        return {"kind": "quota", "message": f"Quota used up for now. Try again in about {secs} s.",
+                "retry_after_seconds": secs}
+    return {"kind": "error", "message": f"The provider returned an error: {text[:200]}", "retry_after_seconds": None}
 
 
 def get_api_keys(llm_settings) -> list[str]:
@@ -158,7 +234,7 @@ def get_llm(provider: str, api_key: str, model_name: str | None = None):
     Returns a LangChain chat model for the given provider.
     Called by the agent orchestrator in Phase 3.
     """
-    model = model_name or PROVIDER_DEFAULT_MODELS.get(provider, "")
+    model = effective_model(provider, model_name)
 
     if provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
@@ -170,6 +246,9 @@ def get_llm(provider: str, api_key: str, model_name: str | None = None):
 
     if provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
-        return ChatGoogleGenerativeAI(model=model, google_api_key=api_key)
+        # Few retries: the library's default backs off for minutes on a 429,
+        # which looked like "the key does not work". Our key rotation and
+        # circuit breaker handle quota instead.
+        return ChatGoogleGenerativeAI(model=model, google_api_key=api_key, max_retries=1, timeout=60)
 
     raise ValueError(f"Unknown LLM provider: {provider!r}. Must be 'anthropic', 'openai', or 'gemini'.")

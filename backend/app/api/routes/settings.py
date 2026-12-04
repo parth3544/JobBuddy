@@ -5,6 +5,8 @@ The API key is encrypted before storing (see services/crypto.py).
 When reading back settings we return the provider and model but NEVER
 the raw key — only a masked hint so the user knows a key is saved.
 """
+import re
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,13 +32,14 @@ DEFAULT_MODELS = {
 }
 
 CURATED_MODELS: dict[str, list[dict[str, str]]] = {
+    # Gemini 1.5 models were shut down by Google and always return 404 — removed.
+    # "free_tier" marks models a free AI Studio key can normally call.
     "gemini": [
-        {"id": "gemini-2.5-flash",      "label": "Gemini 2.5 Flash (Recommended)"},
-        {"id": "gemini-2.5-pro",        "label": "Gemini 2.5 Pro"},
-        {"id": "gemini-2.0-flash",      "label": "Gemini 2.0 Flash"},
-        {"id": "gemini-2.0-flash-lite", "label": "Gemini 2.0 Flash Lite (Fast / Free Tier)"},
-        {"id": "gemini-1.5-flash",      "label": "Gemini 1.5 Flash"},
-        {"id": "gemini-1.5-pro",        "label": "Gemini 1.5 Pro"},
+        {"id": "gemini-2.5-flash",      "label": "Gemini 2.5 Flash (recommended, free tier)", "free_tier": True},
+        {"id": "gemini-2.5-flash-lite", "label": "Gemini 2.5 Flash-Lite (fastest, free tier)", "free_tier": True},
+        {"id": "gemini-2.0-flash",      "label": "Gemini 2.0 Flash (free tier)", "free_tier": True},
+        {"id": "gemini-2.0-flash-lite", "label": "Gemini 2.0 Flash-Lite (free tier)", "free_tier": True},
+        {"id": "gemini-2.5-pro",        "label": "Gemini 2.5 Pro (paid plan or very low free limits)", "free_tier": False},
     ],
     "openai": [
         {"id": "gpt-4o",      "label": "GPT-4o (Recommended)"},
@@ -73,18 +76,26 @@ class LLMSettingsResponse(BaseModel):
     api_key_hint: str  # e.g. "sk-...abc1" — primary key hint
     api_key_hints: list[str] = []  # all configured key hints in rotation order
     embedding_capable: bool
+    # Set when the saved model cannot be used (e.g. a retired Gemini model).
+    model_warning: str | None = None
 
 
 def _llm_to_response(s: LLMSettings) -> LLMSettingsResponse:
-    from app.agent.llm_client import get_api_keys
+    from app.agent.llm_client import get_api_keys, effective_model, normalize_model_id
     keys = get_api_keys(s)
     hints = [_mask_key(k) for k in keys]
+    saved = normalize_model_id(s.model_name)
+    used = effective_model(s.provider, s.model_name)
+    warning = None
+    if saved and saved != used:
+        warning = f"{saved} is no longer available. JobBuddy uses {used} instead. Pick a model below to change it."
     return LLMSettingsResponse(
         provider=s.provider,
-        model_name=s.model_name or DEFAULT_MODELS.get(s.provider, ""),
+        model_name=used,
         api_key_hint=hints[0] if hints else "****",
         api_key_hints=hints,
         embedding_capable=s.provider in EMBEDDING_CAPABLE_PROVIDERS,
+        model_warning=warning,
     )
 
 
@@ -238,25 +249,12 @@ async def list_available_models(
                 try:
                     async with httpx.AsyncClient(timeout=5.0) as client:
                         resp = await client.get(
-                            "https://generativelanguage.googleapis.com/v1beta/models",
-                            params={"key": key},
+                            f"{GEMINI_API}/models",
+                            params={"key": key, "pageSize": 200},
                         )
                     if resp.status_code == 200:
-                        items = resp.json().get("models", [])
-                        live_models: list[dict[str, str]] = []
-                        for m in items:
-                            methods = m.get("supportedGenerationMethods") or []
-                            if "generateContent" not in methods:
-                                continue
-                            raw_name = m.get("name", "")
-                            model_id = raw_name.removeprefix("models/")
-                            if not model_id.startswith("gemini"):
-                                continue
-                            display = m.get("displayName") or model_id
-                            live_models.append({"id": model_id, "label": f"{display} ({model_id})"})
+                        live_models = gemini_text_models(resp.json().get("models", []))
                         if live_models:
-                            # Put newest/flash models near the top
-                            live_models.sort(key=lambda x: x["id"], reverse=True)
                             return {"provider": "gemini", "models": live_models, "source": "live"}
                 except Exception:
                     continue
@@ -266,6 +264,177 @@ async def list_available_models(
         "models": CURATED_MODELS.get(provider, []),
         "source": "curated",
     }
+
+
+GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
+
+# Not chat/text models, or not usable for form answers.
+_NON_TEXT_MODEL_RE = re.compile(
+    r"(tts|image|embedding|aqa|live|audio|native|computer-use|robotics|veo|imagen|learnlm)", re.I
+)
+
+
+def gemini_text_models(items: list[dict]) -> list[dict]:
+    """
+    Filter Google's models.list to text models that support generateContent,
+    free-tier models first (best first), then the rest newest first.
+    """
+    from app.agent.llm_client import GEMINI_FREE_TIER_MODELS, RETIRED_GEMINI_MODELS
+
+    out: list[dict] = []
+    for m in items:
+        if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+            continue
+        model_id = (m.get("name") or "").removeprefix("models/")
+        if not model_id.startswith("gemini") or _NON_TEXT_MODEL_RE.search(model_id):
+            continue
+        if model_id in RETIRED_GEMINI_MODELS:
+            continue
+        free = model_id in GEMINI_FREE_TIER_MODELS
+        display = m.get("displayName") or model_id
+        out.append({
+            "id": model_id,
+            "label": f"{display} ({model_id})" + (" — free tier" if free else ""),
+            "free_tier": free,
+        })
+
+    def rank(x: dict):
+        if x["free_tier"]:
+            return (0, GEMINI_FREE_TIER_MODELS.index(x["id"]), "")
+        preview = "preview" in x["id"] or "exp" in x["id"]
+        return (2 if preview else 1, 0, "".join(chr(255 - ord(c)) for c in x["id"]))  # newest id first
+
+    out.sort(key=rank)
+    return out
+
+
+async def _gemini_try(client, key: str, model: str) -> tuple[bool, str]:
+    """One tiny generateContent call. Returns (ok, error_text)."""
+    try:
+        r = await client.post(
+            f"{GEMINI_API}/models/{model}:generateContent",
+            params={"key": key},
+            json={"contents": [{"parts": [{"text": "Reply with OK"}]}],
+                  "generationConfig": {"maxOutputTokens": 8}},
+        )
+    except Exception as exc:  # network
+        return False, f"network error: {type(exc).__name__}"
+    if r.status_code == 200:
+        return True, ""
+    try:
+        err = r.json().get("error", {})
+        return False, f"{r.status_code} {err.get('status', '')}: {err.get('message', '')}"
+    except Exception:
+        return False, f"{r.status_code}: {r.text[:300]}"
+
+
+class LLMTestRequest(BaseModel):
+    model_name: str | None = None   # test this model instead of the saved one
+    auto_switch: bool = True        # if the model is not on the plan, save a working one
+
+
+class LLMTestResult(BaseModel):
+    status: str                     # "ok" | "invalid_key" | "model_unavailable" | "quota" | "error"
+    message: str
+    model_name: str                 # the model that was tested
+    suggested_model: str | None = None
+    switched_to: str | None = None
+    retry_after_seconds: int | None = None
+    key_results: list[dict] = []    # [{"key_hint", "status"}] — never the key itself
+
+
+@router.post("/llm/test", response_model=LLMTestResult)
+async def test_llm_settings(
+    body: LLMTestRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Make one tiny call with each saved key and explain the result in plain English.
+    For Gemini, when the model is not on the key's plan, find a free-tier model
+    that works and (by default) switch to it.
+    """
+    from app.agent.llm_client import (
+        GEMINI_FREE_TIER_MODELS, classify_llm_error, effective_model, get_api_keys, get_llm,
+    )
+
+    body = body or LLMTestRequest()
+    result = await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))
+    s = result.scalar_one_or_none()
+    if not s or not s.encrypted_api_key:
+        raise HTTPException(status_code=404, detail="Add an API key first.")
+    keys = get_api_keys(s)[:5]
+    model = effective_model(s.provider, body.model_name or s.model_name)
+
+    key_results: list[dict] = []
+    classified: list[dict] = []
+    if s.provider == "gemini":
+        import httpx
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for k in keys:
+                ok, err = await _gemini_try(client, k, model)
+                c = {"kind": "ok", "message": "", "retry_after_seconds": None} if ok else classify_llm_error(err)
+                classified.append(c)
+                key_results.append({"key_hint": _mask_key(k), "status": c["kind"]})
+
+            if any(c["kind"] == "ok" for c in classified):
+                return LLMTestResult(status="ok", message=f"Your key works with {model}.",
+                                     model_name=model, key_results=key_results)
+
+            if any(c["kind"] == "model_unavailable" for c in classified):
+                usable_key = next(k for k, c in zip(keys, classified) if c["kind"] == "model_unavailable")
+                available: list[str] = []
+                try:
+                    lr = await client.get(f"{GEMINI_API}/models", params={"key": usable_key, "pageSize": 200})
+                    if lr.status_code == 200:
+                        available = [m["id"] for m in gemini_text_models(lr.json().get("models", []))]
+                except Exception:
+                    pass
+                candidates = [m for m in GEMINI_FREE_TIER_MODELS if m != model and (not available or m in available)]
+                for cand in candidates:
+                    ok, _ = await _gemini_try(client, usable_key, cand)
+                    if ok:
+                        switched = None
+                        if body.auto_switch:
+                            s.model_name = cand
+                            await db.commit()
+                            switched = cand
+                        return LLMTestResult(
+                            status="model_unavailable",
+                            message=(f"{model} is not available on your plan. "
+                                     + (f"Switched to {cand}, which works with your key." if switched
+                                        else f"Use {cand} instead.")),
+                            model_name=model, suggested_model=cand, switched_to=switched,
+                            key_results=key_results,
+                        )
+                return LLMTestResult(
+                    status="model_unavailable",
+                    message=f"{model} is not available on your plan, and no free-tier Gemini model answered. "
+                            "Create a new key in Google AI Studio.",
+                    model_name=model, key_results=key_results,
+                )
+    else:
+        from langchain_core.messages import HumanMessage
+        for k in keys:
+            try:
+                await get_llm(s.provider, k, model).ainvoke([HumanMessage(content="Reply with OK")])
+                c = {"kind": "ok", "message": "", "retry_after_seconds": None}
+            except Exception as exc:
+                c = classify_llm_error(exc)
+            classified.append(c)
+            key_results.append({"key_hint": _mask_key(k), "status": c["kind"]})
+        if any(c["kind"] == "ok" for c in classified):
+            return LLMTestResult(status="ok", message=f"Your key works with {model}.",
+                                 model_name=model, key_results=key_results)
+
+    # Nothing worked: report the most useful reason (quota beats invalid key —
+    # a key that hit its quota is a valid key).
+    for kind in ("quota", "model_unavailable", "invalid_key", "error"):
+        c = next((c for c in classified if c["kind"] == kind), None)
+        if c:
+            return LLMTestResult(status=kind, message=c["message"], model_name=model,
+                                 retry_after_seconds=c.get("retry_after_seconds"), key_results=key_results)
+    return LLMTestResult(status="error", message="No API key to test.", model_name=model, key_results=key_results)
 
 
 async def get_user_llm_settings(user_id, db: AsyncSession) -> LLMSettings | None:
