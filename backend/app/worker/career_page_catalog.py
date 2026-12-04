@@ -204,7 +204,11 @@ def get_catalog_urls(
         if pkg_set is not None and not pkg_set.intersection(entry.packages):
             continue
         if user_regions is not None and entry.regions is not None:
-            if "global" not in entry.regions and not any(r in entry.regions for r in user_regions):
+            allow_global = pkg_set is not None or "global" in user_regions
+            if "global" in entry.regions and not any(r in entry.regions for r in user_regions):
+                if not allow_global:
+                    continue
+            elif not any(r in entry.regions for r in user_regions) and "global" not in entry.regions:
                 continue
         if entry.url not in seen:
             seen.add(entry.url)

@@ -201,6 +201,9 @@ def _match_single_location(
     loc: str, cfg_loc: str, cfg_tokens: list[str], allow_network: bool = True
 ) -> tuple[bool, str]:
     """Match a single location segment against the configured target."""
+    if loc.strip().lower() in {"a", "na", "n/a", "none", "tbd", "-"} or len(loc.strip()) <= 1:
+        return True, "ok"
+
     # 1. Fast local check: exact, word-contained, or typo-level fuzzy match on primary tokens
     job_tokens = _extract_tokens(loc)
     if cfg_tokens and job_tokens:
@@ -212,6 +215,12 @@ def _match_single_location(
                 or _damerau_ratio(cfg_primary, jt) >= 0.85
             ):
                 return True, "ok"
+
+    # 1b. Fast local country mismatch check (avoids hundreds of Nominatim HTTP calls)
+    cfg_cc = _country_alias(cfg_loc)
+    job_cc = _country_alias(loc)
+    if cfg_cc and job_cc and cfg_cc != job_cc:
+        return False, f"location {loc!r} is outside {cfg_loc!r}"
 
     # 2. Dynamic geographic resolution via Nominatim (shared cache first).
     #    The user's own configured place may always be looked up (one call per
@@ -322,8 +331,14 @@ _COUNTRY_ALIASES: dict[str, str] = {
         "indore", "chandigarh", "thiruvananthapuram", "trivandrum", "karnataka", "maharashtra",
         "telangana", "tamil nadu", "haryana", "ncr", "delhi ncr",
     )},
-    **{c: "us" for c in ("san francisco", "new york", "seattle", "austin", "boston", "chicago", "los angeles")},
+    **{c: "us" for c in (
+        "san francisco", "new york", "new york city", "seattle", "austin", "boston",
+        "chicago", "los angeles", "mountain view", "palo alto", "mclean",
+        "california", "washington", "virginia", "texas", "massachusetts", "illinois",
+    )},
     "london": "gb", "toronto": "ca", "berlin": "de", "dublin": "ie", "amsterdam": "nl",
+    "zurich": "ch", "zürich": "ch", "switzerland": "ch", "denmark": "dk", "aarhus": "dk",
+    "costa rica": "cr", "barcelona": "es", "madrid": "es",
 }
 _REGIONS: dict[str, set[str]] = {
     "apac": {"in", "sg", "au", "jp", "ph", "my", "id", "nz", "kr", "hk", "th", "vn", "lk", "bd", "pk"},
