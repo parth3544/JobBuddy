@@ -15,8 +15,17 @@ function platformLabel(p: string) {
   return SOURCE_LABELS[p] ?? p.replace(/_/g, " ");
 }
 
-function AnswerDetails({ app }: { app: Application }) {
-  const answers = Object.entries(app.ai_answers ?? {});
+const PAGE_SIZE = 50;
+
+/**
+ * The list is slim (no ai_answers). The answers load the first time a row is
+ * opened, and stay cached for this page view.
+ */
+function AnswerDetails({ app, full }: { app: Application; full: Application | null | undefined }) {
+  if (full === undefined) {
+    return <div className="bg-canvas px-4 py-4 text-sm text-muted">Loading answers…</div>;
+  }
+  const answers = Object.entries(full?.ai_answers ?? {});
   return (
     <div className="bg-canvas px-4 py-4">
       {app.status === "review" && (
@@ -59,15 +68,33 @@ export default function HistoryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [details, setDetails] = useState<Record<string, Application | null>>({});
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
-    api.history.list()
-      .then(setApps)
+    api.history.list(PAGE_SIZE, 0, true)
+      .then((rows) => { setApps(rows); setHasMore(rows.length === PAGE_SIZE); })
       .catch((err: Error) => setError(err.message || "Could not load your applications. Refresh the page to try again."))
       .finally(() => setLoading(false));
   }, []);
 
-  const toggle = (id: string) => setExpanded((cur) => (cur === id ? null : id));
+  function loadMore() {
+    setLoadingMore(true);
+    api.history.list(PAGE_SIZE, apps.length, true)
+      .then((rows) => { setApps((prev) => [...prev, ...rows]); setHasMore(rows.length === PAGE_SIZE); })
+      .catch(() => {})
+      .finally(() => setLoadingMore(false));
+  }
+
+  const toggle = (id: string) => {
+    setExpanded((cur) => (cur === id ? null : id));
+    if (!(id in details)) {
+      api.history.get(id)
+        .then((full) => setDetails((d) => ({ ...d, [id]: full })))
+        .catch(() => setDetails((d) => ({ ...d, [id]: null })));
+    }
+  };
 
   return (
     <div>
@@ -110,7 +137,7 @@ export default function HistoryPage() {
                     </div>
                     <StatusBadge status={app.status} />
                   </button>
-                  {open && <AnswerDetails app={app} />}
+                  {open && <AnswerDetails app={app} full={details[app.id]} />}
                 </li>
               );
             })}
@@ -149,7 +176,7 @@ export default function HistoryPage() {
                       {open && (
                         <tr>
                           <td colSpan={6} className="p-0">
-                            <AnswerDetails app={app} />
+                            <AnswerDetails app={app} full={details[app.id]} />
                           </td>
                         </tr>
                       )}
@@ -159,6 +186,19 @@ export default function HistoryPage() {
               </tbody>
             </table>
           </div>
+
+          {hasMore && (
+            <div className="flex justify-center pt-4">
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="h-10 px-4 rounded-control border border-line-2 bg-surface text-sm font-semibold text-ink hover:bg-surface-2 disabled:opacity-50"
+              >
+                {loadingMore ? "Loading…" : "Load more applications"}
+              </button>
+            </div>
+          )}
         </>
       )}
     </div>

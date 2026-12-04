@@ -1,18 +1,46 @@
 "use client";
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
-import { api, JobSearchConfig, QueuedJobItem, QueueStats, BlockedFieldsResponse, SearchStatus } from "@/lib/api";
+import { api, JobSearchConfig, QueuedJobItem, QueueStats, BlockedFieldsResponse, SearchStatus, QueueOrder, QueuePage } from "@/lib/api";
 import { Toggle } from "@/components/Toggle";
 import { StatusBadge, STATUS_COLORS } from "@/components/StatusBadge";
 import { ViewedFilter } from "@/components/ViewedFilter";
 import { TagInput, UrlListInput, Button, AlertMessage } from "@/components/ui";
 import { formatDate, toUtcMs, detectLevel, LEVEL_LABELS, LEVEL_COLORS, SOURCE_LABELS, VERDICT_STYLE, VERDICT_LABEL } from "@/lib/utils";
-import { filterAvailableJobs, sortAvailableJobs, primaryCity, wordMatchScore, toggleInList, SortMode, ViewedFilterMode } from "@/lib/jobFilters";
+import { wordMatchScore } from "@/lib/jobFilters";
 import { useViewedJobs } from "@/hooks/useViewedJobs";
 import { MatchButton } from "@/components/jobs/MatchButton";
 
 // Must match HOLD_PREFIX in backend/app/services/autopilot_policy.py
 const AUTOPILOT_HOLD_PREFIX = "Autopilot held: ";
+
+// Jobs per request. The server filters, sorts and pages; the list loads the
+// next page when you scroll near the end (see the sentinel below).
+const PAGE_SIZE = 30;
+const EMPTY_FACETS: QueuePage["facets"] = { sources: [], locations: [], levels: [], unscored: 0 };
+
+/** "today", "1 day ago", "3 weeks ago" for a posted date. */
+export function postedAgo(iso: string | null | undefined, now = Date.now()): string | null {
+  if (!iso) return null;
+  const ms = toUtcMs(iso);
+  if (!ms) return null;
+  const days = Math.floor((now - ms) / 86_400_000);
+  if (days <= 0) return "today";
+  if (days === 1) return "1 day ago";
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.floor(days / 7)} weeks ago`;
+  return `${Math.floor(days / 30)} months ago`;
+}
+
+/** Value that follows `value` after `ms` without changes (for the search box). */
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
 
 // ─── Available Jobs panel ─────────────────────────────────────────────────────
 
@@ -25,7 +53,7 @@ export function AvailableJobsPanel() {
   const [locationFilter, setLocationFilter] = useState("");
   const [verdictFilter, setVerdictFilter] = useState("");
   const [viewedFilter, setViewedFilter]   = useState<"all" | "new" | "seen">("all");
-  const [sortBy, setSortBy]       = useState<"newest" | "salary" | "score">("newest");
+  const [sortBy, setSortBy]       = useState<QueueOrder>("best");
   const [analyzeWorking, setAnalyzeWorking] = useState(false);
   const [selected, setSelected]   = useState<Set<string>>(new Set());
   const [working, setWorking]     = useState(false);
@@ -34,8 +62,13 @@ export function AvailableJobsPanel() {
   const [cfg, setCfg]             = useState<JobSearchConfig | null>(null);
   const [searchStatus, setSearchStatus] = useState<SearchStatus | null>(null);
   const [showFilters, setShowFilters] = useState(false);
-  const [page, setPage]           = useState(1);
-  const [pageSize, setPageSize]   = useState(20);
+  const [total, setTotal]         = useState(0);
+  const [facets, setFacets]       = useState<QueuePage["facets"]>(EMPTY_FACETS);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const debouncedQuery = useDebounced(searchQuery.trim(), 300);
+  // Ignore responses from an older filter set that arrive late.
+  const requestSeq = useRef(0);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [applyingIds, setApplyingIds] = useState<Set<string>>(new Set());
   const [statusFilter, setStatusFilter] = useState<string>("queued");
   const [scanningAll, setScanningAll] = useState(false);
@@ -65,6 +98,9 @@ export function AvailableJobsPanel() {
     pdfPreviewUrl: string | null;
     loadingPdfPreview: boolean;
     usedAi: boolean;
+    targetKeywords: string[];
+    removedSkills: string[];
+    blockedTerms: string[];
     loading: boolean;
     saving: boolean;
     downloadingPdf: boolean;
@@ -73,23 +109,80 @@ export function AvailableJobsPanel() {
   } | null>(null);
   const { viewedIds, markViewed } = useViewedJobs();
 
+  const fetchPage = useCallback((offset: number) => api.jobs.getQueuePage({
+    status: statusFilter,
+    matchConfigLocation: statusFilter === "queued",
+    q: debouncedQuery,
+    source: sourceFilter,
+    location: locationFilter,
+    verdict: verdictFilter,
+    level: levelFilter,
+    order: sortBy,
+    offset,
+    limit: PAGE_SIZE,
+  }), [statusFilter, debouncedQuery, sourceFilter, locationFilter, verdictFilter, levelFilter, sortBy]);
+
+  /** First page for the current filters (replaces the list). */
   const load = useCallback(() => {
+    const seq = ++requestSeq.current;
     setLoading(true);
-    Promise.all([
-      api.jobs.getQueue(statusFilter || undefined, 500, statusFilter === "queued"),
-      api.jobs.getConfig().catch(() => null),
-      api.jobs.getSearchStatus().catch(() => null),
-    ])
-      .then(([q, config, status]) => {
-        setJobs(q);
-        if (config) setCfg(config);
-        if (status) setSearchStatus(status);
+    fetchPage(0)
+      .then((res) => {
+        if (seq !== requestSeq.current) return;
+        setJobs(res.items);
+        setTotal(res.total);
+        setFacets(res.facets);
       })
       .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [statusFilter]);
+      .finally(() => { if (seq === requestSeq.current) setLoading(false); });
+  }, [fetchPage]);
+
+  /** Next page, appended. Called by the scroll sentinel and the "Load more" button. */
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || jobs.length >= total) return;
+    const seq = requestSeq.current;
+    setLoadingMore(true);
+    fetchPage(jobs.length)
+      .then((res) => {
+        if (seq !== requestSeq.current) return;
+        setJobs((prev) => {
+          const have = new Set(prev.map((j) => j.id));
+          return [...prev, ...res.items.filter((j) => !have.has(j.id))];
+        });
+        setTotal(res.total);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingMore(false));
+  }, [fetchPage, jobs.length, total, loading, loadingMore]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Config and search status do not depend on the filters: load them once.
+  useEffect(() => {
+    api.jobs.getConfig().then(setCfg).catch(() => {});
+    api.jobs.getSearchStatus().then(setSearchStatus).catch(() => {});
+  }, []);
+
+  // Load the next page when the end of the list scrolls into view.
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => { if (entries.some((e) => e.isIntersecting)) loadMore(); },
+      { rootMargin: "600px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [loadMore]);
+
+  /** Remove jobs from the loaded list and keep the total in step. */
+  function dropJobs(ids: Set<string>) {
+    setJobs((prev) => {
+      const next = prev.filter((j) => !ids.has(j.id));
+      setTotal((t) => Math.max(0, t - (prev.length - next.length)));
+      return next;
+    });
+  }
 
   async function handleScanAll() {
     setScanningAll(true);
@@ -139,7 +232,7 @@ export function AvailableJobsPanel() {
         .then((status) => {
           setSearchStatus(status);
           if (!status.searching && status.pending_enrichment === 0) {
-            api.jobs.getQueue(statusFilter || undefined, 500, statusFilter === "queued").then(setJobs).catch(() => {});
+            load();
           }
         })
         .catch(() => {});
@@ -151,41 +244,15 @@ export function AvailableJobsPanel() {
   const configJobTypes = cfg?.job_types ?? [];
   const configKeywords = cfg?.keywords ?? [];
 
-  const sources = Array.from(new Set(jobs.map((j) => j.source ?? ""))).filter(Boolean);
-  const allDetectedLevels = Array.from(new Set(jobs.map((j) => detectLevel(j.job_title, j.experience_years))));
+  const sources = facets.sources;
+  const allDetectedLevels = facets.levels;
+  const locationOptions = facets.locations;
 
-  const locationOptions = Array.from(
-    new Set(jobs.map((j) => primaryCity(j.location)).filter(Boolean))
-  ).sort();
-
-  const visible = filterAvailableJobs(
-    jobs,
-    {
-      searchQuery,
-      sourceFilter,
-      levelFilter,
-      locationFilter,
-      verdictFilter,
-      viewedFilter,
-      configLevels,
-      configJobTypes,
-    },
-    viewedIds,
+  // Search, source, level, location, verdict and sort run on the server.
+  // "New / seen" lives in this browser only, so it filters the loaded rows.
+  const visible = jobs.filter((j) =>
+    viewedFilter === "all" ? true : viewedFilter === "new" ? !viewedIds.has(j.id) : viewedIds.has(j.id)
   );
-
-  const sorted = sortAvailableJobs(visible, sortBy, configKeywords);
-  const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const startIdx = (safePage - 1) * pageSize;
-  const paginated = sorted.slice(startIdx, startIdx + pageSize);
-
-  useEffect(() => {
-    setPage(1);
-  }, [searchQuery, levelFilter, sourceFilter, locationFilter, verdictFilter, viewedFilter, sortBy, pageSize]);
-
-  useEffect(() => {
-    if (page > totalPages) setPage(totalPages);
-  }, [page, totalPages]);
 
   function toggleSelect(id: string) {
     setSelected((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
@@ -195,7 +262,7 @@ export function AvailableJobsPanel() {
     setWorking(true);
     try {
       await api.jobs.bulkDeleteJobs(Array.from(selected));
-      setJobs((prev) => prev.filter((j) => !selected.has(j.id)));
+      dropJobs(new Set(selected));
       setSelected(new Set());
     } catch { /* ignore */ }
     setWorking(false);
@@ -206,6 +273,7 @@ export function AvailableJobsPanel() {
     try {
       await api.jobs.clearAllQueue();
       setJobs([]);
+      setTotal(0);
       setSelected(new Set());
     } catch { /* ignore */ }
     setClearing(false);
@@ -227,11 +295,11 @@ export function AvailableJobsPanel() {
     setAnalyzeWorking(false);
   }
 
-  const allVisibleSelected = paginated.length > 0 && paginated.every((j) => selected.has(j.id));
+  const allVisibleSelected = visible.length > 0 && visible.every((j) => selected.has(j.id));
 
   function toggleAll() {
-    if (allVisibleSelected) setSelected((p) => { const n = new Set(p); paginated.forEach((j) => n.delete(j.id)); return n; });
-    else setSelected((p) => { const n = new Set(p); paginated.forEach((j) => n.add(j.id)); return n; });
+    if (allVisibleSelected) setSelected((p) => { const n = new Set(p); visible.forEach((j) => n.delete(j.id)); return n; });
+    else setSelected((p) => { const n = new Set(p); visible.forEach((j) => n.add(j.id)); return n; });
   }
 
   function deferredNote(deferred?: number) {
@@ -245,7 +313,7 @@ export function AvailableJobsPanel() {
     setApplyNotice(null);
     try {
       await api.jobs.autoApply(jobId);
-      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      dropJobs(new Set([jobId]));
       setSelected((prev) => { const n = new Set(prev); n.delete(jobId); return n; });
       setApplyNotice({ type: "ok", text: "Auto-apply started in the cloud! Track progress in the Apply Queue tab (works from mobile too)." });
     } catch (err) {
@@ -279,8 +347,7 @@ export function AvailableJobsPanel() {
         return;
       }
       const res = await api.jobs.autoApplyBulk(cloudIds);
-      const dispatchedSet = new Set(res.ids);
-      setJobs((prev) => prev.filter((j) => !dispatchedSet.has(j.id)));
+      dropJobs(new Set(res.ids));
       setSelected(new Set());
       const extra = copilotCount > 0 ? ` (${copilotCount} login-site job(s) skipped. Use Open and fill on those.)` : "";
       setApplyNotice({ type: "ok", text: `Started background auto-apply for ${res.dispatched} job(s).${extra}${deferredNote(res.deferred)}` });
@@ -352,6 +419,9 @@ export function AvailableJobsPanel() {
       pdfPreviewUrl: null,
       loadingPdfPreview: false,
       usedAi: false,
+      targetKeywords: [],
+      removedSkills: [],
+      blockedTerms: [],
       loading: true,
       saving: false,
       downloadingPdf: false,
@@ -373,6 +443,9 @@ export function AvailableJobsPanel() {
               activeTab: "pdf",
               loadingPdfPreview: true,
               usedAi: res.used_ai,
+              targetKeywords: res.target_keywords ?? [],
+              removedSkills: res.removed_skills ?? [],
+              blockedTerms: res.blocked_terms ?? [],
               loading: false,
             }
           : null
@@ -597,16 +670,17 @@ export function AvailableJobsPanel() {
 
             <select value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white">
+              <option value="best">Best match</option>
               <option value="newest">Newest first</option>
+              <option value="score">AI match score</option>
               <option value="salary">Highest salary</option>
-              <option value="score">AI Score</option>
             </select>
 
             <ViewedFilter value={viewedFilter} onChange={setViewedFilter} newCount={newCount} />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200 text-xs">
-            <span className="text-gray-500">{visible.length} matching of {jobs.length} jobs</span>
+            <span className="text-gray-500">{total} matching {total === 1 ? "job" : "jobs"}</span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -616,7 +690,7 @@ export function AvailableJobsPanel() {
                   setLocationFilter("");
                   setVerdictFilter("");
                   setViewedFilter("all");
-                  setSortBy("newest");
+                  setSortBy("best");
                   setSearchQuery("");
                 }}
                 className="text-gray-600 hover:text-gray-900 underline"
@@ -671,7 +745,7 @@ export function AvailableJobsPanel() {
       {loading && <p className="text-gray-400 text-sm py-6">Loading…</p>}
       {!loading && visible.length === 0 && (
         <p className="text-gray-400 text-sm py-6">
-          {jobs.length > 0 ? "No jobs match these filters. Clear the search or reset the filters." : "No jobs yet. Click Search now, or choose what to look for in Search settings."}
+          {total > 0 || debouncedQuery || sourceFilter || locationFilter || verdictFilter ? "No jobs match these filters. Clear the search or reset the filters." : "No jobs yet. Click Search now, or choose what to look for in Search settings."}
         </p>
       )}
 
@@ -681,20 +755,19 @@ export function AvailableJobsPanel() {
             <div className="flex items-center justify-between gap-2 py-2.5 px-1 text-sm">
               <label className="inline-flex items-center gap-2 font-medium text-gray-700">
                 <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} className="rounded border-gray-300" />
-                <span>Select all ({paginated.length})</span>
+                <span>Select all ({visible.length})</span>
               </label>
               <button
                 type="button"
-                disabled={working || paginated.length === 0}
+                disabled={working || visible.length === 0}
                 onClick={async () => {
-                  const ids = paginated.map((j) => j.id);
+                  const ids = visible.map((j) => j.id);
                   if (!ids.length) return;
                   setWorking(true);
                   setApplyNotice(null);
                   try {
                     const res = await api.jobs.autoApplyBulk(ids);
-                    const dispatchedSet = new Set(res.ids);
-                    setJobs((prev) => prev.filter((j) => !dispatchedSet.has(j.id)));
+                    dropJobs(new Set(res.ids));
                     setSelected(new Set());
                     setApplyNotice({ type: "ok", text: `Started cloud auto-apply for ${res.dispatched} job(s). Check Apply Queue or Needs Answer.${deferredNote(res.deferred)}` });
                   } catch (err) {
@@ -705,13 +778,13 @@ export function AvailableJobsPanel() {
                 }}
                 className="h-9 px-3 rounded-control bg-fern text-white text-sm font-semibold hover:bg-fern-hover disabled:opacity-50"
               >
-                {working ? "Starting…" : `Auto-apply these ${paginated.length}`}
+                {working ? "Starting…" : `Auto-apply these ${visible.length}`}
               </button>
             </div>
           </>
         )}
-        {paginated.map((job) => {
-          const level      = detectLevel(job.job_title, job.experience_years);
+        {visible.map((job) => {
+          const level      = job.level ?? detectLevel(job.job_title, job.experience_years);
           const isSelected = selected.has(job.id);
           const isViewed   = viewedIds.has(job.id);
           const isApplying = applyingIds.has(job.id);
@@ -756,6 +829,9 @@ export function AvailableJobsPanel() {
                   {job.company_name ?? "Unknown company"}
                   {job.location && <span className="text-muted">{`, ${job.location}`}</span>}
                 </p>
+                {postedAgo(job.posted_at) && (
+                  <p className="text-xs text-muted mt-0.5">Posted {postedAgo(job.posted_at)}</p>
+                )}
                 <div className="flex flex-wrap items-center gap-1.5 mt-2">
                   {job.salary_text && (
                     <span className="text-sm font-semibold text-ink mr-1">{job.salary_text}</span>
@@ -791,7 +867,7 @@ export function AvailableJobsPanel() {
 
               <button
                 type="button"
-                onClick={() => api.jobs.deleteJob(job.id).then(() => setJobs((p) => p.filter((j) => j.id !== job.id)))}
+                onClick={() => api.jobs.deleteJob(job.id).then(() => dropJobs(new Set([job.id])))}
                 aria-label={`Remove ${job.job_title ?? "job"}`}
                 className="sm:order-last h-8 w-8 -mt-1 inline-flex items-center justify-center rounded-control text-muted hover:text-rose-700 hover:bg-rose-50"
               >
@@ -872,46 +948,25 @@ export function AvailableJobsPanel() {
         })}
       </div>
 
-      {/* Pagination controls */}
-      {sorted.length > 0 && (
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 mt-4 border-t border-gray-100 text-xs text-gray-600">
-          <div className="flex items-center gap-2">
-            <span>
-              Showing <strong>{startIdx + 1}</strong>–<strong>{Math.min(startIdx + pageSize, sorted.length)}</strong> of{" "}
-              <strong>{sorted.length}</strong>
-            </span>
-            <select
-              aria-label="Jobs per page"
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value))}
-              className="border border-gray-300 rounded px-2 py-1 text-xs bg-white"
-            >
-              <option value={15}>15 / page</option>
-              <option value={20}>20 / page</option>
-              <option value={50}>50 / page</option>
-            </select>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              disabled={safePage <= 1}
-              className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-40 font-medium"
-            >
-              Previous
-            </button>
-            <span className="px-2 font-medium">
-              Page {safePage} of {totalPages}
-            </span>
-            <button
-              type="button"
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              disabled={safePage >= totalPages}
-              className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-40 font-medium"
-            >
-              Next
-            </button>
-          </div>
+      {/* Load more: the sentinel triggers it on scroll; the button is the fallback. */}
+      {jobs.length > 0 && (
+        <div className="flex flex-col items-center gap-2 pt-4 mt-2 border-t border-gray-100 text-sm text-gray-600">
+          <span>
+            Showing <strong>{jobs.length}</strong> of <strong>{total}</strong>
+          </span>
+          {jobs.length < total && (
+            <>
+              <div ref={sentinelRef} aria-hidden="true" className="h-px w-full" />
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="h-10 px-4 rounded-control border border-line-2 bg-surface text-ink font-semibold hover:bg-surface-2 disabled:opacity-50"
+              >
+                {loadingMore ? "Loading…" : "Load more jobs"}
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -1046,6 +1101,30 @@ export function AvailableJobsPanel() {
                       {tailorModal.usedOverleafTemplate ? "Your Overleaf .tex" : "Overleaf Format"}
                     </span>
                   </div>
+                </div>
+                {(tailorModal.targetKeywords.length > 0 || tailorModal.removedSkills.length > 0 || tailorModal.blockedTerms.length > 0) && (
+                  <dl className="grid gap-2 text-sm">
+                    {tailorModal.targetKeywords.length > 0 && (
+                      <div className="flex flex-wrap gap-x-2 gap-y-1">
+                        <dt className="font-semibold text-ink">Matched to this job:</dt>
+                        <dd className="text-fern-hover">{tailorModal.targetKeywords.join(", ")}</dd>
+                      </div>
+                    )}
+                    {tailorModal.removedSkills.length > 0 && (
+                      <div className="flex flex-wrap gap-x-2 gap-y-1">
+                        <dt className="font-semibold text-ink">Removed from Skills:</dt>
+                        <dd className="text-muted">{tailorModal.removedSkills.join(", ")}</dd>
+                      </div>
+                    )}
+                    {tailorModal.blockedTerms.length > 0 && (
+                      <div className="flex flex-wrap gap-x-2 gap-y-1 text-marigold-ink bg-marigold-soft border-l-4 border-marigold rounded-control px-3 py-2">
+                        <dt className="font-semibold">Not added (not in your resume):</dt>
+                        <dd>{tailorModal.blockedTerms.join(", ")}</dd>
+                      </div>
+                    )}
+                  </dl>
+                )}
+                <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
                   <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-50">
                     <button
                       type="button"

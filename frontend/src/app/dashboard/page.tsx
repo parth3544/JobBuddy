@@ -42,7 +42,8 @@ export default function DashboardPage() {
 
   useEffect(() => {
     Promise.all([
-      api.history.list(100).catch(() => [] as Application[]),
+      // slim: counts and the recent list do not need the sent answers.
+      api.history.list(100, 0, true).catch(() => [] as Application[]),
       api.jobs.getStats().catch(() => null),
       api.jobs.getBlockedFields().catch(() => null),
       api.jobs.getConfig().catch(() => null),

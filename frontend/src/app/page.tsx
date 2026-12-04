@@ -4,7 +4,14 @@
  * over a Three.js animated hero (see Hero3D).
  */
 import Link from "next/link";
-import { Hero3D } from "@/components/Hero3D";
+import dynamic from "next/dynamic";
+
+// three.js is ~146 kB. Load it after the page has painted, in the browser only;
+// the copy and the buttons do not wait for it.
+const Hero3D = dynamic(() => import("@/components/Hero3D").then((m) => m.Hero3D), {
+  ssr: false,
+  loading: () => null,
+});
 import { JobBuddyLogo } from "@/components/JobBuddyLogo";
 
 const PROBLEMS = [
