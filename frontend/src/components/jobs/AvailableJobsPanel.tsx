@@ -95,24 +95,29 @@ export function AvailableJobsPanel() {
     setScanningAll(true);
     setApplyNotice(null);
     try {
-      const results = await Promise.allSettled([
+      // trigger() searches the job boards AND the career pages in one task.
+      // (Calling scanCareers() here too scanned every career page twice.)
+      const [search, posts] = await Promise.allSettled([
         api.jobs.trigger(),
-        api.jobs.scanCareers(),
         api.jobs.scanPosts(),
       ]);
-      const okCount = results.filter((r) => r.status === "fulfilled").length;
-      if (okCount === 0) {
-        const firstErr = results[0].status === "rejected" ? results[0].reason : null;
+      if (search.status === "rejected") {
+        const msg = search.reason instanceof Error ? search.reason.message : "";
+        // A cooldown or a running search is not an error: the saved jobs are below.
+        const isWait = /already running|search again in|searched a few minutes ago/i.test(msg);
         setApplyNotice({
-          type: "err",
-          text: firstErr instanceof Error ? firstErr.message : "Could not start scan — check Search Settings.",
+          type: isWait ? "ok" : "err",
+          text: msg || "Could not start the search. Check your search settings.",
         });
-        return;
+        if (!isWait) return;
+      } else {
+        setApplyNotice({
+          type: "ok",
+          text:
+            "Searching job boards and career pages. New jobs show up here as they are found." +
+            (posts.status === "fulfilled" ? " Hiring posts are included." : ""),
+        });
       }
-      setApplyNotice({
-        type: "ok",
-        text: "Full scan started across job boards, career pages, and posts. New matches will appear automatically.",
-      });
       api.jobs.getSearchStatus().then(setSearchStatus).catch(() => {});
       setTimeout(() => { load(); }, 6000);
       setTimeout(() => { load(); }, 18000);

@@ -238,3 +238,47 @@ def test_apply_route_uses_the_shared_limiter():
     except ModuleNotFoundError:
         pytest.skip("runtime deps not installed")
     assert apply_mod.limiter is limiter
+
+
+# ─── cloud-apply label matching ───────────────────────────────────────────────
+
+def test_form_label_key_matches_the_page_script_norm():
+    """Regression: 'Full Name *' never matched the page's 'full name', so cloud
+    auto-apply filled 0 required fields and paused every job."""
+    try:
+        from app.worker.tasks import _norm_form_label
+    except ModuleNotFoundError:
+        pytest.skip("worker deps not installed")
+    assert _norm_form_label("Full Name *") == "full name"
+    assert _norm_form_label("  Phone   Number** ") == "phone number"
+    assert _norm_form_label("Email") == "email"
+    assert _norm_form_label(None) == ""
+
+
+# ─── manual search cooldown ───────────────────────────────────────────────────
+
+def test_search_cooldown_minutes_left():
+    try:
+        from app.api.routes.jobs import SEARCH_COOLDOWN_MIN, search_cooldown_minutes_left
+    except ModuleNotFoundError:
+        pytest.skip("api deps not installed")
+    now = datetime(2026, 12, 4, 12, 0, 0)
+    assert search_cooldown_minutes_left(None, now) == 0
+    assert search_cooldown_minutes_left(now - timedelta(minutes=SEARCH_COOLDOWN_MIN + 1), now) == 0
+    assert search_cooldown_minutes_left(now - timedelta(minutes=2), now) == SEARCH_COOLDOWN_MIN - 2
+    assert search_cooldown_minutes_left(now - timedelta(seconds=30), now) == SEARCH_COOLDOWN_MIN
+
+
+def test_career_scan_releases_the_searching_flag(monkeypatch):
+    try:
+        import app.worker.tasks as tasks
+    except ModuleNotFoundError:
+        pytest.skip("worker deps not installed")
+    released: list[str] = []
+    monkeypatch.setattr(tasks, "decrement_search_active", lambda uid: released.append(uid))
+    monkeypatch.setattr(tasks, "_scan_career_pages", lambda self, uid, category=None: {"ok": True})
+    assert tasks.scan_career_pages_task.run("u-1", track_active=True) == {"ok": True}
+    assert released == ["u-1"]
+    released.clear()
+    tasks.scan_career_pages_task.run("u-1")
+    assert released == []

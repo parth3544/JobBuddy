@@ -1137,6 +1137,20 @@ async def get_search_status(
     }
 
 
+SEARCH_COOLDOWN_MIN = 10
+POST_SCAN_COOLDOWN_MIN = 30
+
+
+def search_cooldown_minutes_left(last_run_at: datetime | None, now: datetime | None = None) -> int:
+    """Minutes until a manual search is allowed again (0 = allowed now)."""
+    if last_run_at is None:
+        return 0
+    now = now or datetime.utcnow()
+    elapsed = (now - last_run_at).total_seconds()
+    left = SEARCH_COOLDOWN_MIN * 60 - elapsed
+    return 0 if left <= 0 else max(1, int(left // 60) + (1 if left % 60 else 0))
+
+
 @router.post("/trigger")
 async def trigger_search(
     current_user: User = Depends(get_current_user),
@@ -1152,7 +1166,25 @@ async def trigger_search(
     if not cfg.keywords:
         raise HTTPException(status_code=400, detail="Search config has no keywords.")
 
-    from app.worker.tasks import search_all_platforms_task, mark_search_active
+    from app.worker.tasks import search_all_platforms_task, mark_search_active, is_search_active
+
+    # Do not scrape the same boards again and again. Found jobs are saved, so
+    # a second search minutes later only adds load (and LinkedIn 429s).
+    if is_search_active(str(current_user.id)):
+        raise HTTPException(
+            status_code=409,
+            detail="A search is already running. New jobs show up here as they are found.",
+        )
+    wait_min = search_cooldown_minutes_left(cfg.last_run_at)
+    if wait_min > 0:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "JobBuddy searched a few minutes ago and saved what it found. "
+                f"You can search again in {wait_min} min."
+            ),
+        )
+
     mark_search_active(str(current_user.id))
     task = search_all_platforms_task.delay(str(current_user.id))
     platforms = cfg.platforms or ["linkedin"]
@@ -1223,7 +1255,22 @@ async def scan_post_sources(
     if not cfg.keywords:
         raise HTTPException(status_code=400, detail="Add search keywords first.")
 
-    from app.worker.tasks import scan_post_sources_task
+    # Each post scan spends ~10 SerpAPI calls per keyword: allow one per 30 min.
+    from app.worker.tasks import scan_post_sources_task, _redis_client
+    cooldown_key = f"jobbuddy:posts_scanned:{current_user.id}"
+    try:
+        r = _redis_client()
+        ttl = r.ttl(cooldown_key)
+        if ttl and ttl > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Posts were scanned recently. You can scan them again in {max(1, ttl // 60)} min.",
+            )
+        r.set(cooldown_key, "1", ex=POST_SCAN_COOLDOWN_MIN * 60)
+    except HTTPException:
+        raise
+    except Exception:
+        pass  # Redis down: do not block the scan
     task = scan_post_sources_task.delay(str(current_user.id))
 
     from app.models.profile import LLMSettings

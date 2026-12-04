@@ -21,6 +21,7 @@ WHY TWO APPLY PATHS?
   answers; the user's extension picks them up and submits.
 """
 import hashlib
+import uuid
 from types import SimpleNamespace
 import logging
 import re
@@ -426,7 +427,10 @@ def _scrape_platform(platform: str, cfg, db) -> list:
 # parallel instead of sequentially.  search_all_platforms_task is now just a
 # coordinator that dispatches and returns immediately.
 
-_SEARCH_ACTIVE_TTL_SEC = 180
+# Long enough to cover a full career-page scan (66+ sites, some via Playwright).
+# The key is deleted as soon as the last task finishes; the TTL only matters
+# when a worker dies mid-search.
+_SEARCH_ACTIVE_TTL_SEC = 900
 
 
 def _redis_client():
@@ -569,17 +573,17 @@ def search_all_platforms_task(self, user_id: str) -> dict:
         decrement_search_active(user_id)
         return {"skipped": "no runnable platforms", "skipped_no_key": skipped_no_key}
 
+    # One "searching" count per running task, career pages included, so the
+    # UI keeps polling until every source has saved its jobs.
+    mark_search_active(user_id, len(active) + (1 if has_career_urls else 0))
     if active:
-        mark_search_active(user_id, len(active))
         celery_group(search_platform_task.s(user_id, p) for p in active).delay()
-    else:
-        decrement_search_active(user_id)
 
     # Career pages are part of the user's search config too — scan them on the
     # same schedule.  Post sources stay manual-only: their X-Ray search burns
     # ~10 SerpAPI calls per keyword per run, which would drain the free tier.
     if has_career_urls:
-        scan_career_pages_task.delay(user_id)
+        scan_career_pages_task.delay(user_id, track_active=True)
         active = active + ["career_pages"]
 
     logger.info("search_all_platforms_task user=%s: dispatched=%s", user_id, active)
@@ -1279,6 +1283,12 @@ async def _resolve_apply_portal(job_url: str, max_hops: int = 2) -> tuple[str, s
             await browser.close()
 
 
+def _norm_form_label(label: object) -> str:
+    """Python twin of norm() in _run_cloud_apply's page script."""
+    s = re.sub(r"\s+", " ", str(label or "")).strip().lower()
+    return re.sub(r"\s*\*+$", "", s)
+
+
 async def _verify_cloud_submit(page, before_url: str, submit_btn, total_filled: int) -> tuple[str, str]:
     """Read the page after the submit click and classify it (see services/submit_verifier.py)."""
     from app.services.submit_verifier import classify_submit_result
@@ -1342,7 +1352,10 @@ async def _run_cloud_apply(
         lbl = a.get("label") if isinstance(a, dict) else getattr(a, "label", "")
         val = a.get("value") if isinstance(a, dict) else getattr(a, "value", "")
         if lbl:
-            answer_map[str(lbl).strip().lower()] = val
+            # Must match norm() in the page script below. The extracted label
+            # keeps the required marker ("Full Name *"), the DOM-side norm()
+            # strips it, so without this no required field was ever filled.
+            answer_map[_norm_form_label(lbl)] = val
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
@@ -1834,6 +1847,11 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
             # The slot reserved at the start was not used — give it back.
             db.execute(release_slot_stmt(job.user_id))
 
+        # Save the job outcome FIRST, in its own commit. If anything below
+        # fails, the job must not stay "applying": the stale-claim sweeper
+        # would requeue it and the form would be submitted a second time.
+        db.commit()
+
         if submitted:
             app_status = "submitted" if outcome == "done" else "review"
             app_error = None if outcome == "done" else detail
@@ -2174,7 +2192,22 @@ def scan_post_sources_task(self, user_id: str) -> dict:
     max_retries=1,
     default_retry_delay=60,
 )
-def scan_career_pages_task(self, user_id: str, category: str | None = None) -> dict:
+def scan_career_pages_task(
+    self, user_id: str, category: str | None = None, track_active: bool = False
+) -> dict:
+    """
+    Celery entry point. track_active=True when search_all_platforms_task counted
+    this scan in the user's "searching" flag: the flag then stays on until the
+    career pages are done, so the Jobs page keeps refreshing until their jobs land.
+    """
+    try:
+        return _scan_career_pages(self, user_id, category)
+    finally:
+        if track_active:
+            decrement_search_active(user_id)
+
+
+def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
     """
     Scrape each career page URL in the user's config. Uses the LLM to extract
     job listings from arbitrary HTML — handles any company's careers site.
