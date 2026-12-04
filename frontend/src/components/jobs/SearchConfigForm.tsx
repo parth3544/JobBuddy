@@ -391,6 +391,139 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
           </div>
         )}
 
+        {/* Custom Career Pages — always visible alongside predefined packages */}
+        <div className="space-y-3 rounded-control border border-gray-200 p-4 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <label className="block text-sm font-medium text-gray-700">Your Custom Career Pages</label>
+              <p className="text-xs text-gray-400">
+                Add your own company career URLs (Greenhouse, Lever, Ashby, or any careers page) and organize them by category.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={scanCategory}
+                onChange={(e) => setScanCategory(e.target.value)}
+                className="rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs"
+              >
+                <option value="All">All Categories</option>
+                {Array.from(
+                  new Set([
+                    ...(form.career_categories ?? []),
+                    ...((form.career_pages ?? []).map((p) => p.category)),
+                  ])
+                ).map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={scanningCareers}
+                onClick={async () => {
+                  setScanningCareers(true);
+                  setMsg(null);
+                  try {
+                    const res = await api.jobs.scanCareers(scanCategory);
+                    setMsg({ type: "ok", text: res.message });
+                  } catch (err) {
+                    setMsg({ type: "err", text: err instanceof Error ? err.message : "Scan failed." });
+                  } finally {
+                    setScanningCareers(false);
+                  }
+                }}
+                className="rounded-lg bg-fern px-3 py-1.5 text-xs font-semibold text-white hover:bg-fern-hover disabled:opacity-50"
+              >
+                {scanningCareers ? "Scanning..." : "Scan Career Pages"}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+            <input
+              type="url"
+              value={careerUrlInput}
+              onChange={(e) => setCareerUrlInput(e.target.value)}
+              placeholder="https://boards.greenhouse.io/company"
+              className="sm:col-span-5 rounded-lg border border-gray-200 px-3 py-1.5 text-sm"
+            />
+            <input
+              type="text"
+              value={careerLabelInput}
+              onChange={(e) => setCareerLabelInput(e.target.value)}
+              placeholder="Company name (optional)"
+              className="sm:col-span-3 rounded-lg border border-gray-200 px-3 py-1.5 text-sm"
+            />
+            <select
+              value={careerCategoryInput}
+              onChange={(e) => setCareerCategoryInput(e.target.value)}
+              className="sm:col-span-2 rounded-lg border border-gray-200 px-2.5 py-1.5 text-sm"
+            >
+              <option value="AI / ML">AI / ML</option>
+              <option value="FinTech">FinTech</option>
+              <option value="Developer Tools">Developer Tools</option>
+              <option value="SaaS">SaaS</option>
+              <option value="Startup">Startup</option>
+              <option value="General">General</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                const u = careerUrlInput.trim();
+                if (!u) return;
+                setForm((f) => {
+                  const pages = f.career_pages ?? f.career_page_urls.map((url) => ({ url, category: "General" }));
+                  if (pages.some((p) => p.url === u)) return f;
+                  const nextPages = [...pages, { url: u, category: careerCategoryInput, label: careerLabelInput.trim() || null }];
+                  return {
+                    ...f,
+                    career_pages: nextPages,
+                    career_page_urls: nextPages.map((p) => p.url),
+                  };
+                });
+                setCareerUrlInput("");
+                setCareerLabelInput("");
+              }}
+              className="sm:col-span-2 rounded-lg border border-gray-300 bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-100"
+            >
+              + Add
+            </button>
+          </div>
+
+          {(form.career_pages ?? []).length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {(form.career_pages ?? []).map((p) => (
+                <span
+                  key={p.url}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-gray-50 px-3 py-1 text-xs"
+                >
+                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
+                    {p.category}
+                  </span>
+                  <span className="max-w-[200px] truncate text-gray-700" title={p.url}>
+                    {p.label || p.url}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((f) => {
+                        const nextPages = (f.career_pages ?? []).filter((x) => x.url !== p.url);
+                        return {
+                          ...f,
+                          career_pages: nextPages,
+                          career_page_urls: nextPages.map((x) => x.url),
+                        };
+                      })
+                    }
+                    className="text-gray-400 hover:text-red-600"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Progressive disclosure: Advanced Sources & Blacklist */}
         <div className="pt-2 border-t border-gray-100">
           <button
@@ -401,12 +534,10 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
             <span className="flex items-center gap-2">
               <span>Advanced Sources &amp; Blacklist</span>
               {(form.company_blacklist.length +
-                form.career_page_urls.length +
                 (form.linkedin_post_sources?.length ?? 0) +
                 (form.youtube_sources?.length ?? 0)) > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-fern-soft text-[11px] font-semibold text-fern">
                   {form.company_blacklist.length +
-                    form.career_page_urls.length +
                     (form.linkedin_post_sources?.length ?? 0) +
                     (form.youtube_sources?.length ?? 0)}{" "}
                   configured
@@ -427,138 +558,6 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
                 onRemove={(c) => setForm((f) => ({ ...f, company_blacklist: f.company_blacklist.filter((x) => x !== c) }))}
                 tagColor="red"
               />
-
-              <div className="space-y-3 rounded-control border border-gray-200 p-4 bg-white">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700">Categorized Career Pages</label>
-                    <p className="text-xs text-gray-400">
-                      Organize company career pages by category and scrape all or a single category into your apply queue.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={scanCategory}
-                      onChange={(e) => setScanCategory(e.target.value)}
-                      className="rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs"
-                    >
-                      <option value="All">All Categories</option>
-                      {Array.from(
-                        new Set([
-                          ...(form.career_categories ?? []),
-                          ...((form.career_pages ?? []).map((p) => p.category)),
-                        ])
-                      ).map((cat) => (
-                        <option key={cat} value={cat}>{cat}</option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={scanningCareers}
-                      onClick={async () => {
-                        setScanningCareers(true);
-                        setMsg(null);
-                        try {
-                          const res = await api.jobs.scanCareers(scanCategory);
-                          setMsg({ type: "ok", text: res.message });
-                        } catch (err) {
-                          setMsg({ type: "err", text: err instanceof Error ? err.message : "Scan failed." });
-                        } finally {
-                          setScanningCareers(false);
-                        }
-                      }}
-                      className="rounded-lg bg-fern px-3 py-1.5 text-xs font-semibold text-white hover:bg-fern-hover disabled:opacity-50"
-                    >
-                      {scanningCareers ? "Scanning..." : "Scan Career Pages"}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                  <input
-                    type="url"
-                    value={careerUrlInput}
-                    onChange={(e) => setCareerUrlInput(e.target.value)}
-                    placeholder="https://boards.greenhouse.io/company"
-                    className="sm:col-span-5 rounded-lg border border-gray-200 px-3 py-1.5 text-sm"
-                  />
-                  <input
-                    type="text"
-                    value={careerLabelInput}
-                    onChange={(e) => setCareerLabelInput(e.target.value)}
-                    placeholder="Company name (optional)"
-                    className="sm:col-span-3 rounded-lg border border-gray-200 px-3 py-1.5 text-sm"
-                  />
-                  <select
-                    value={careerCategoryInput}
-                    onChange={(e) => setCareerCategoryInput(e.target.value)}
-                    className="sm:col-span-2 rounded-lg border border-gray-200 px-2.5 py-1.5 text-sm"
-                  >
-                    <option value="AI / ML">AI / ML</option>
-                    <option value="FinTech">FinTech</option>
-                    <option value="Developer Tools">Developer Tools</option>
-                    <option value="SaaS">SaaS</option>
-                    <option value="Startup">Startup</option>
-                    <option value="General">General</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const u = careerUrlInput.trim();
-                      if (!u) return;
-                      setForm((f) => {
-                        const pages = f.career_pages ?? f.career_page_urls.map((url) => ({ url, category: "General" }));
-                        if (pages.some((p) => p.url === u)) return f;
-                        const nextPages = [...pages, { url: u, category: careerCategoryInput, label: careerLabelInput.trim() || null }];
-                        return {
-                          ...f,
-                          career_pages: nextPages,
-                          career_page_urls: nextPages.map((p) => p.url),
-                        };
-                      });
-                      setCareerUrlInput("");
-                      setCareerLabelInput("");
-                    }}
-                    className="sm:col-span-2 rounded-lg border border-gray-300 bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-100"
-                  >
-                    + Add
-                  </button>
-                </div>
-
-                {(form.career_pages ?? []).length > 0 && (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {(form.career_pages ?? []).map((p) => (
-                      <span
-                        key={p.url}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-gray-50 px-3 py-1 text-xs"
-                      >
-                        <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
-                          {p.category}
-                        </span>
-                        <span className="max-w-[200px] truncate text-gray-700" title={p.url}>
-                          {p.label || p.url}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setForm((f) => {
-                              const nextPages = (f.career_pages ?? []).filter((x) => x.url !== p.url);
-                              return {
-                                ...f,
-                                career_pages: nextPages,
-                                career_page_urls: nextPages.map((x) => x.url),
-                              };
-                            })
-                          }
-                          className="text-gray-400 hover:text-red-600"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
 
               <div className="space-y-4">
                 <div>
