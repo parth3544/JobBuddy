@@ -9,29 +9,55 @@ export LOW_MEMORY_MODE="${LOW_MEMORY_MODE:-true}"
 # STAMP head. Existing database: run the real migrations with UPGRADE head.
 # The old `alembic stamp head || alembic upgrade head` always took the stamp
 # branch, so new migrations were marked as applied without being run.
-DB_STATE=$(python -c '
+DB_STATE=""
+for attempt in 1 2 3 4 5; do
+    if DB_STATE=$(python -c '
 import asyncio
 from sqlalchemy import inspect
 from app.database import engine, Base
 import app.models
 
 async def init():
-    async with engine.begin() as conn:
-        has_users = await conn.run_sync(lambda c: inspect(c).has_table("users"))
-        if not has_users:
-            await conn.run_sync(Base.metadata.create_all)
-            return "fresh"
-        return "existing"
+    try:
+        async with engine.begin() as conn:
+            has_users = await conn.run_sync(lambda c: inspect(c).has_table("users"))
+            if not has_users:
+                await conn.run_sync(Base.metadata.create_all)
+                return "fresh"
+            return "existing"
+    finally:
+        await engine.dispose()
 
 print(asyncio.run(init()))
-' | tail -n 1)
+'); then
+        DB_STATE=$(printf '%s\n' "$DB_STATE" | tail -n 1)
+        break
+    fi
+    echo "start.sh: DB init attempt $attempt failed, retrying in 3s..." >&2
+    sleep 3
+done
+
+if [ -z "$DB_STATE" ]; then
+    echo "start.sh: DB init failed after 5 attempts" >&2
+    exit 1
+fi
 
 if [ "$DB_STATE" = "fresh" ]; then
     echo "start.sh: new database - tables created, stamping Alembic head"
     alembic stamp head
 else
     echo "start.sh: existing database - applying Alembic migrations"
-    alembic upgrade head
+    for attempt in 1 2 3 4 5; do
+        if alembic upgrade head; then
+            break
+        fi
+        if [ "$attempt" -eq 5 ]; then
+            echo "start.sh: alembic upgrade head failed after 5 attempts" >&2
+            exit 1
+        fi
+        echo "start.sh: alembic attempt $attempt failed, retrying in 3s..." >&2
+        sleep 3
+    done
 fi
 
 # On single-container free-tier hosts (e.g. Render), run the Celery worker in
