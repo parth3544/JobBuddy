@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+
+python -c '
+import asyncio
+from sqlalchemy import inspect
+from app.database import engine, Base
+import app.models
+
+async def init():
+    async with engine.begin() as conn:
+        has_users = await conn.run_sync(lambda c: inspect(c).has_table("users"))
+        if not has_users:
+            await conn.run_sync(Base.metadata.create_all)
+
+asyncio.run(init())
+'
+
+alembic stamp head || alembic upgrade head
+exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}"

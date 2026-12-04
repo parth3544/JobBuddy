@@ -17,8 +17,9 @@ This stack runs **JobBuddy** at **$0/month** with zero API keys stored in the fr
 2. Fill in the environment variables:
    - `DATABASE_URL`: your Neon `postgresql+asyncpg://...` URL
    - `REDIS_URL`: your Upstash `rediss://...` URL
+   - `SECRET_KEY`: 32+ char random string (`openssl rand -hex 32`)
    - `ENCRYPTION_KEY`: generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
-   - `CORS_ORIGINS`: `["https://your-vercel-domain.vercel.app"]`
+   - `CORS_ORIGINS`: comma-separated frontend URLs, e.g. `https://your-vercel-domain.vercel.app` (no brackets)
    - `GEMINI_API_KEY`: optional fallback key (user keys are stored encrypted per-user in Postgres, never in frontend)
 3. Note your Render URL, e.g. `https://jobbuddy-api.onrender.com`.
 
