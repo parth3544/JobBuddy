@@ -234,6 +234,7 @@ async def _playwright_google_search(
 ) -> list[dict]:
     """Google search via Playwright when no SerpAPI key is configured."""
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
     results = []
     # tbs=qdr:d = past 24h
     tbs = f"&tbs=qdr:{recency}" if recency else ""
@@ -243,7 +244,7 @@ async def _playwright_google_search(
         f"?q={quote_plus(query)}&num={num}&start={start}&hl=en{tbs}"
     )
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
+        browser = await launch_chromium(pw, 
             headless=True,
             args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
         )
@@ -557,6 +558,7 @@ async def _playwright_linkedin_profile(
     The li_at cookie is injected so LinkedIn serves actual post content.
     """
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
 
     results: list[PostJob] = []
     seen: set[str] = set()
@@ -567,7 +569,7 @@ async def _playwright_linkedin_profile(
         profile_url = profile_url.rstrip("/") + "/recent-activity/all/"
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
+        browser = await launch_chromium(pw, 
             headless=True,
             args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
         )
@@ -822,6 +824,7 @@ def scrape_youtube_channel(
 
 async def _playwright_youtube_scrape(channel_url: str, keywords: list[str], max_results: int) -> list[PostJob]:
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
     results: list[PostJob] = []
 
     # Normalise to /videos tab
@@ -829,7 +832,7 @@ async def _playwright_youtube_scrape(channel_url: str, keywords: list[str], max_
         channel_url = channel_url.rstrip("/") + "/videos"
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True, args=["--no-sandbox"])
+        browser = await launch_chromium(pw, headless=True, args=["--no-sandbox"])
         ctx = await browser.new_context(
             user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
             locale="en-US",

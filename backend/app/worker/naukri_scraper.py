@@ -333,13 +333,14 @@ async def _playwright_search_combos(
     Avoids launching Chromium twice per combo URL.
     """
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
 
     raw_jobs: list[dict] = []
     seen_urls: set[str] = set()
     need_enrich: list[str] = []
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
+        browser = await launch_chromium(pw, 
             headless=True,
             args=[
                 "--disable-blink-features=AutomationControlled",

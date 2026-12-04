@@ -83,9 +83,10 @@ _PLAYWRIGHT_SEMAPHORE = _threading.Semaphore(4)   # max concurrent browser insta
 async def _playwright_fetch(url: str, timeout_ms: int = 30_000) -> str:
     """Render a URL in headless Chromium and return the final page HTML."""
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True)
+        browser = await launch_chromium(pw, headless=True)
         ctx = await browser.new_context(
             user_agent=_HEADERS["User-Agent"],
             locale="en-US",

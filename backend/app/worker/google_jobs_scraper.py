@@ -932,12 +932,13 @@ async def _playwright_search(
     URL dedup within the session prevents the same listing appearing from two queries.
     """
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
 
     all_jobs: list[dict] = []
     seen_in_session: set[str] = set()
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
+        browser = await launch_chromium(pw, 
             headless=True,
             args=[
                 "--disable-blink-features=AutomationControlled",

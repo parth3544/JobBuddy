@@ -310,10 +310,11 @@ async def compile_tex_or_text_to_pdf(tex_source: str | None, plain_text: str | N
         text_for_pdf = tex_to_plain_text(tex_source)
 
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
 
     html_doc = _render_html_from_text(text_for_pdf or "Resume")
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await launch_chromium(p, headless=True)
         try:
             page = await browser.new_page()
             await page.set_content(html_doc, wait_until="load")

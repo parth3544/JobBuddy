@@ -214,12 +214,13 @@ async def _playwright_fetch_batch(
     Stops immediately if Cloudflare blocks the session.
     """
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
 
     raw_jobs: list[dict] = []
     seen_urls: set[str] = set()
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
+        browser = await launch_chromium(pw, 
             headless=True,
             args=[
                 "--disable-blink-features=AutomationControlled",

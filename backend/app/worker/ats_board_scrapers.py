@@ -268,12 +268,38 @@ def try_fetch_ats_board_jobs(career_url: str, keywords: list[str]) -> list[dict]
 
     from app.worker.job_enricher import _extract_experience
 
-    matched = [
-        it
-        for it in items
-        if it["url"] and it["title"] and _matches_keywords(f"{it['title']} {it['description'][:400]}", keywords)
-    ]
+    matched = [it for it in items if it["url"] and it["title"] and _passes_prefilter(it, keywords)]
+    del items  # big boards return 800+ jobs with full descriptions; free them now
+
+    # Keep the newest MAX_JOBS_PER_BOARD matches: the scan holds every board's
+    # results at once, and on a 512 MB host 800-job boards ran it out of memory.
+    matched.sort(key=lambda it: it.get("posted_at") or "", reverse=True)
+    matched = matched[:MAX_JOBS_PER_BOARD]
     for it in matched:
-        if it.get("description") and not it.get("experience"):
+        it["description"] = (it.get("description") or "")[:MAX_DESCRIPTION_CHARS]
+        if it["description"] and not it.get("experience"):
             it["experience"] = _extract_experience(it["description"])
     return matched
+
+
+MAX_JOBS_PER_BOARD = 60
+MAX_DESCRIPTION_CHARS = 5000
+
+
+def _passes_prefilter(item: dict, keywords: list[str]) -> bool:
+    """
+    The scan's own keyword rule, applied early: the title matches the expanded
+    keywords, or a multi-word keyword phrase appears near the top of the
+    description. The old "any word of any keyword" test let 431 of Databricks'
+    858 jobs through for "software engineer".
+    """
+    kws = [k for k in keywords if k.strip()]
+    if not kws:
+        return True
+    from app.worker.job_filters import expand_keywords, title_matches_keywords
+
+    expanded = expand_keywords([k.lower() for k in kws])
+    if title_matches_keywords(item.get("title") or "", expanded):
+        return True
+    desc = (item.get("description") or "")[:1500].lower()
+    return any(p in desc for p in expanded if " " in p)

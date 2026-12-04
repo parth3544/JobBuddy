@@ -1235,10 +1235,11 @@ async def _resolve_apply_portal(job_url: str, max_hops: int = 2) -> tuple[str, s
     Returns (final_url, final_html).
     """
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
     from app.services.scraper import extract_form_fields
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        browser = await launch_chromium(pw, headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
         ctx = await browser.new_context(viewport={"width": 1280, "height": 900})
         page = await ctx.new_page()
         try:
@@ -1360,6 +1361,7 @@ async def _run_cloud_apply(
       "not_submitted"  never clicked Submit (no form, no button, too many steps)
     """
     from playwright.async_api import async_playwright
+    from app.services.browser_limits import launch_chromium
 
     answer_map: dict[str, object] = {}
     for a in fields_answers:
@@ -1372,8 +1374,15 @@ async def _run_cloud_apply(
             answer_map[_norm_form_label(lbl)] = val
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        browser = await launch_chromium(pw, headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
         ctx = await browser.new_context(viewport={"width": 1280, "height": 900})
+        # A form needs no images, fonts or video: skipping them saves memory and time.
+        await ctx.route(
+            "**/*",
+            lambda route: route.abort()
+            if route.request.resource_type in ("image", "media", "font")
+            else route.continue_(),
+        )
         page = await ctx.new_page()
         try:
             await page.goto(job_url, wait_until="domcontentloaded", timeout=30_000)
@@ -1836,7 +1845,12 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
     try:
         outcome, blocked, detail, new_qa_pairs, filled_answers = asyncio.run(_prepare_and_submit())
     except Exception as exc:
-        outcome, blocked, detail = "failed", [], f"Cloud auto-apply error: {exc}"
+        from app.services.browser_limits import BrowserSlotTimeout
+        if isinstance(exc, BrowserSlotTimeout):
+            # Only one browser fits in memory on the free plan; another apply was running.
+            outcome, blocked, detail = "failed", [], "The server was busy with another application. Click Try again in a few minutes."
+        else:
+            outcome, blocked, detail = "failed", [], f"Cloud auto-apply error: {exc}"
 
     with _sync_session() as db:
         job = db.get(QueuedJob, queued_job_id)
@@ -2331,7 +2345,7 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
 
             try:
                 r = _redis_client()
-                r.set(cache_key, _json.dumps(extracted[:40]), ex=6 * 3600)
+                r.set(cache_key, _json.dumps(extracted), ex=6 * 3600)  # adapters already cap per board
             except Exception:
                 pass
             return c_url, extracted
@@ -2343,11 +2357,21 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
             _os.environ.get("LOW_MEMORY_MODE", "").lower() in ("1", "true", "yes")
             or _os.environ.get("RENDER", "").lower() in ("1", "true", "yes")
         )
-        prefetched: list[tuple[str, list[dict]]] = []
-        with ThreadPoolExecutor(max_workers=3 if _low_mem else 10) as pool:
-            prefetched = list(pool.map(_fetch_one_career_url, career_urls))
         if _low_mem:
-            _gc.collect()
+            # One board in memory at a time: fetched on demand as the loop below
+            # processes it. Fetching every board first held 50+ boards' results
+            # at once and ran the 512 MB free-tier instance out of memory.
+            def _fetch_safely(u: str) -> tuple[str, list[dict]]:
+                try:
+                    return _fetch_one_career_url(u)
+                except Exception as exc:  # one bad site must not end the scan
+                    logger.error("Career page %s fetch failed: %s", u, exc)
+                    return u, []
+
+            prefetched = (_fetch_safely(u) for u in career_urls)
+        else:
+            with ThreadPoolExecutor(max_workers=10) as pool:
+                prefetched = list(pool.map(_fetch_one_career_url, career_urls))
 
         for career_url, jobs_data in prefetched:
             try:
@@ -2566,6 +2590,9 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
                     db.commit()
                 results_by_url[career_url] = added
                 total_added += added
+                if _low_mem:
+                    del jobs_data
+                    _gc.collect()
 
             except Exception as exc:
                 logger.error("Career page %s failed — skipping, others unaffected: %s", career_url, exc)

@@ -34,10 +34,16 @@ else
     alembic upgrade head
 fi
 
-# On single-container free-tier hosts (e.g. Render), run a lightweight threaded
-# Celery worker in the background so /jobs/trigger and /jobs/scan-posts execute.
+# On single-container free-tier hosts (e.g. Render), run the Celery worker in
+# the background so /jobs/trigger and /jobs/scan-posts execute.
+#
+# 512 MB note: a threaded worker kept every byte a scan allocated (Python does
+# not return heap to the OS) and ran a scan and an auto-apply side by side, so
+# the instance hit 512 MB and was killed (Render shows a 502 meanwhile).
+# Prefork with ONE child runs one task at a time, and --max-memory-per-child
+# replaces the child after any task that leaves it above ~200 MB.
 if [ "${DISABLE_EMBEDDED_WORKER:-false}" != "true" ]; then
-    celery -A app.worker.celery_app worker -Q discovery,enrichment,ai --pool=threads --concurrency=2 --loglevel=info &
+    celery -A app.worker.celery_app worker -Q discovery,enrichment,ai         --pool=prefork --concurrency=1 --prefetch-multiplier=1         --max-memory-per-child="${WORKER_MAX_MEMORY_KB:-200000}"         --loglevel=info &
 fi
 
 exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}"
