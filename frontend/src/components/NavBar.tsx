@@ -1,4 +1,15 @@
 "use client";
+/**
+ * App navigation.
+ *
+ * Desktop (md+): one plain top bar — logo, five destinations, the "Needs you"
+ * count, and an Account menu.
+ * Mobile: a slim top bar (logo + account) and a bottom tab bar. People check
+ * JobBuddy on their phone in short sessions; the five destinations sit where
+ * the thumb is, instead of behind a hamburger menu.
+ *
+ * Marigold always means "needs you" — the count of questions waiting.
+ */
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -6,37 +17,112 @@ import { useAuth } from "@/hooks/useAuth";
 import { api } from "@/lib/api";
 import { JobBuddyLogo } from "@/components/JobBuddyLogo";
 
-const PRIMARY_LINKS = [
-  { href: "/dashboard", label: "Home" },
-  { href: "/jobs", label: "Find Jobs" },
-  { href: "/profile", label: "My Resume" },
-  { href: "/chat", label: "Ask AI" },
-  { href: "/history", label: "Applied" },
+type IconName = "home" | "jobs" | "resume" | "chat" | "applied";
+
+const PRIMARY_LINKS: { href: string; label: string; short: string; icon: IconName }[] = [
+  { href: "/dashboard", label: "Home", short: "Home", icon: "home" },
+  { href: "/jobs", label: "Find jobs", short: "Jobs", icon: "jobs" },
+  { href: "/profile", label: "My resume", short: "Resume", icon: "resume" },
+  { href: "/chat", label: "Ask AI", short: "Ask AI", icon: "chat" },
+  { href: "/history", label: "Applied", short: "Applied", icon: "applied" },
 ];
 
 const ACCOUNT_LINKS = [
-  { href: "/extension", label: "Browser Helper", desc: "Auto-fill forms on job sites" },
-  { href: "/settings", label: "Settings", desc: "AI provider & account preferences" },
+  { href: "/extension", label: "Browser helper", desc: "Fill forms on LinkedIn, Naukri and other login sites" },
+  { href: "/settings", label: "Settings", desc: "Job search, autopilot and AI key" },
 ];
+
+/** True when the signed-in app chrome (top bar + mobile tab bar) is shown. */
+export function showsAppNav(pathname: string | null, isAuthenticated: boolean): boolean {
+  if (!pathname) return false;
+  if (pathname === "/login" || pathname === "/") return false;
+  if (pathname === "/ats-checker" && !isAuthenticated) return false;
+  return true;
+}
+
+function Icon({ name }: { name: IconName }) {
+  const common = {
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.8,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    className: "h-[22px] w-[22px]",
+    "aria-hidden": true,
+  };
+  switch (name) {
+    case "home":
+      return (
+        <svg {...common}>
+          <path d="M3.5 10.5 12 4l8.5 6.5" />
+          <path d="M6 9v10.5h12V9" />
+          <path d="M10 19.5v-5h4v5" />
+        </svg>
+      );
+    case "jobs":
+      return (
+        <svg {...common}>
+          <rect x="3.5" y="7" width="17" height="12.5" rx="2" />
+          <path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7" />
+          <path d="M3.5 12.5h17" />
+        </svg>
+      );
+    case "resume":
+      return (
+        <svg {...common}>
+          <path d="M6 3.5h8l4 4v13H6z" />
+          <path d="M14 3.5v4h4" />
+          <path d="M9 12h6M9 15.5h6" />
+        </svg>
+      );
+    case "chat":
+      return (
+        <svg {...common}>
+          <path d="M4 5.5h16v10H9l-5 4z" />
+          <path d="M8.5 10.5h7" />
+        </svg>
+      );
+    case "applied":
+      return (
+        <svg {...common}>
+          <rect x="4" y="4" width="16" height="16" rx="2.5" />
+          <path d="m8.5 12.5 2.5 2.5 4.5-5.5" />
+        </svg>
+      );
+  }
+}
+
+function NeedsYouCount({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span
+      className="inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full px-1 text-[11px] font-bold leading-none bg-marigold text-ink"
+      aria-label={`${count} need you`}
+    >
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
 
 export function NavBar() {
   const pathname = usePathname();
   const router = useRouter();
   const { email, isAuthenticated, logout } = useAuth();
-  const [menuOpen, setMenuOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [needsAnswerCount, setNeedsAnswerCount] = useState(0);
   const accountRef = useRef<HTMLDivElement>(null);
 
+  const visible = showsAppNav(pathname, isAuthenticated);
+
   useEffect(() => {
-    if (!isAuthenticated || pathname === "/login" || pathname === "/") return;
+    if (!isAuthenticated || !visible) return;
     api.jobs.getBlockedFields()
       .then((res) => setNeedsAnswerCount(res.paused_job_count ?? 0))
       .catch(() => {});
-  }, [isAuthenticated, pathname]);
+  }, [isAuthenticated, pathname, visible]);
 
   useEffect(() => {
-    setMenuOpen(false);
     setAccountOpen(false);
   }, [pathname]);
 
@@ -58,81 +144,111 @@ export function NavBar() {
     };
   }, [accountOpen]);
 
-  // Don't show workspace nav on login, landing page, or unauthenticated public ATS checker
-  if (pathname === "/login" || pathname === "/" || (pathname === "/ats-checker" && !isAuthenticated)) {
-    return null;
-  }
+  if (!visible) return null;
 
   const isAccountRoute = ACCOUNT_LINKS.some((l) => l.href === pathname);
+  const isActive = (href: string) => pathname === href || pathname?.startsWith(`${href}/`);
 
   function handleLogout() {
-    setMenuOpen(false);
     setAccountOpen(false);
     logout();
     router.push("/login");
   }
 
-  return (
-    <header className="sticky top-0 z-50 px-3 sm:px-4 pt-3 pb-1">
-      <nav
-        aria-label="Main navigation"
-        className="glass max-w-5xl mx-auto rounded-2xl px-4 py-2.5 flex items-center justify-between gap-4 shadow-sm"
-      >
+  const accountMenu = (
+    <div
+      role="menu"
+      className="absolute right-0 top-full mt-2 w-[min(18rem,calc(100vw-2rem))] rounded-panel bg-surface border border-line shadow-lg p-1.5 z-50"
+    >
+      {isAuthenticated && email && (
+        <div className="px-3 py-2 mb-1 border-b border-line">
+          <p className="text-xs text-muted">Signed in as</p>
+          <p className="text-sm font-medium text-ink truncate">{email}</p>
+        </div>
+      )}
+      {ACCOUNT_LINKS.map(({ href, label, desc }) => (
         <Link
-          href="/dashboard"
-          onClick={() => setMenuOpen(false)}
-          className="flex items-center shrink-0"
+          key={href}
+          href={href}
+          role="menuitem"
+          onClick={() => setAccountOpen(false)}
+          className={`block px-3 py-2.5 rounded-control transition-colors ${
+            isActive(href) ? "bg-fern-soft text-fern-hover" : "text-ink hover:bg-surface-2"
+          }`}
         >
-          <JobBuddyLogo size="sm" />
+          <span className="block text-sm font-semibold">{label}</span>
+          <span className="block text-xs text-muted mt-0.5">{desc}</span>
         </Link>
+      ))}
+      {isAuthenticated && (
+        <div className="mt-1 pt-1 border-t border-line">
+          <button
+            type="button"
+            role="menuitem"
+            onClick={handleLogout}
+            className="w-full text-left px-3 py-2.5 rounded-control text-sm font-semibold text-rose-700 hover:bg-rose-50 transition-colors"
+          >
+            Log out
+          </button>
+        </div>
+      )}
+    </div>
+  );
 
-        {/* Primary desktop links — 5 plain-English destinations */}
-        <div className="hidden md:flex items-center gap-1">
-          {PRIMARY_LINKS.map(({ href, label }) => {
-            const active = pathname === href;
-            return (
-              <Link
-                key={href}
-                href={href}
-                aria-current={active ? "page" : undefined}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[13px] font-medium whitespace-nowrap transition-all ${
-                  active
-                    ? "bg-[#4F46E5] text-white shadow-sm"
-                    : "text-[#57536E] hover:text-[#1E1B2E] hover:bg-[#F2ECE1]"
-                }`}
-              >
-                <span>{label}</span>
-                {href === "/jobs" && needsAnswerCount > 0 && (
-                  <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                      active ? "bg-white/20 text-white" : "bg-amber-100 text-amber-800"
+  return (
+    <>
+      <header className="sticky top-0 z-40 bg-surface/95 backdrop-blur-sm border-b border-line">
+        <nav
+          aria-label="Main navigation"
+          className="max-w-6xl mx-auto h-14 px-4 sm:px-6 flex items-center gap-6"
+        >
+          <Link href="/dashboard" className="flex items-center shrink-0" aria-label="JobBuddy home">
+            <JobBuddyLogo size="sm" />
+          </Link>
+
+          {/* Desktop destinations */}
+          <ul className="hidden md:flex items-stretch h-full gap-1">
+            {PRIMARY_LINKS.map(({ href, label }) => {
+              const active = isActive(href);
+              return (
+                <li key={href} className="flex">
+                  <Link
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    className={`relative inline-flex items-center gap-1.5 px-3 text-sm font-medium transition-colors ${
+                      active ? "text-ink" : "text-muted hover:text-ink"
                     }`}
                   >
-                    {needsAnswerCount}
-                  </span>
-                )}
-              </Link>
-            );
-          })}
-        </div>
+                    {label}
+                    {href === "/jobs" && <NeedsYouCount count={needsAnswerCount} />}
+                    {active && (
+                      <span className="absolute left-3 right-3 bottom-0 h-[3px] rounded-t bg-fern" aria-hidden="true" />
+                    )}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
 
-        {/* Right side: Account menu (desktop) + Hamburger (mobile) */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="hidden md:block relative" ref={accountRef}>
+          <div className="ml-auto relative" ref={accountRef}>
             <button
               type="button"
               onClick={() => setAccountOpen((o) => !o)}
               aria-haspopup="menu"
               aria-expanded={accountOpen}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] font-medium transition-all ${
+              aria-label="Account menu"
+              className={`inline-flex items-center gap-2 h-9 pl-1 pr-2.5 rounded-full border transition-colors ${
                 accountOpen || isAccountRoute
-                  ? "bg-[#F2ECE1] text-[#1E1B2E]"
-                  : "text-[#57536E] hover:text-[#1E1B2E] hover:bg-[#F2ECE1]"
+                  ? "border-line-2 bg-surface-2"
+                  : "border-line hover:bg-surface-2"
               }`}
             >
-              <span>Account</span>
+              <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-fern-soft text-fern-hover text-xs font-bold uppercase">
+                {(email ?? "?").slice(0, 1)}
+              </span>
+              <span className="hidden sm:inline text-sm font-medium text-ink">Account</span>
               <svg
-                className={`w-3.5 h-3.5 transition-transform ${accountOpen ? "rotate-180" : ""}`}
+                className={`w-3.5 h-3.5 text-muted transition-transform ${accountOpen ? "rotate-180" : ""}`}
                 viewBox="0 0 20 20"
                 fill="currentColor"
                 aria-hidden="true"
@@ -144,132 +260,46 @@ export function NavBar() {
                 />
               </svg>
             </button>
-
-            {accountOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 mt-2 w-60 rounded-2xl bg-[#FFFDF9] border border-[#E5DEC9] shadow-lg p-1.5 z-50"
-              >
-                {isAuthenticated && email && (
-                  <div className="px-3 py-2 mb-1 border-b border-[#EDE7DA]">
-                    <p className="text-[11px] uppercase tracking-wider text-[#7E7994] font-semibold">
-                      Signed in as
-                    </p>
-                    <p className="text-xs font-medium text-[#1E1B2E] truncate mt-0.5">{email}</p>
-                  </div>
-                )}
-
-                {ACCOUNT_LINKS.map(({ href, label, desc }) => {
-                  const active = pathname === href;
-                  return (
-                    <Link
-                      key={href}
-                      href={href}
-                      role="menuitem"
-                      onClick={() => setAccountOpen(false)}
-                      className={`block px-3 py-2 rounded-xl transition-colors ${
-                        active
-                          ? "bg-[#EEF2FF] text-[#4F46E5]"
-                          : "text-[#1E1B2E] hover:bg-[#F2ECE1]"
-                      }`}
-                    >
-                      <span className="block text-xs font-semibold">{label}</span>
-                      <span className="block text-[11px] text-[#7E7994] mt-0.5">{desc}</span>
-                    </Link>
-                  );
-                })}
-
-                {isAuthenticated && (
-                  <div className="mt-1 pt-1 border-t border-[#EDE7DA]">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleLogout}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
-                    >
-                      Log out
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+            {accountOpen && accountMenu}
           </div>
+        </nav>
+      </header>
 
-          <button
-            type="button"
-            onClick={() => setMenuOpen((o) => !o)}
-            aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"}
-            aria-expanded={menuOpen}
-            className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-xl text-[#1E1B2E] hover:bg-[#F2ECE1] transition-colors"
-          >
-            {menuOpen ? (
-              <span className="text-lg leading-none font-bold">✕</span>
-            ) : (
-              <span className="flex flex-col gap-1.5 w-4">
-                <span className="h-0.5 w-full bg-[#1E1B2E] rounded-full" />
-                <span className="h-0.5 w-full bg-[#1E1B2E] rounded-full" />
-                <span className="h-0.5 w-full bg-[#1E1B2E] rounded-full" />
-              </span>
-            )}
-          </button>
-        </div>
-      </nav>
-
-      {/* Mobile drawer */}
-      {menuOpen && (
-        <div className="md:hidden glass max-w-5xl mx-auto mt-2 rounded-2xl p-3 shadow-md space-y-1">
-          {PRIMARY_LINKS.map(({ href, label }) => {
-            const active = pathname === href;
+      {/* Mobile bottom tab bar */}
+      <nav
+        aria-label="Tab bar"
+        className="md:hidden fixed inset-x-0 bottom-0 z-40 bg-surface border-t border-line pb-safe"
+      >
+        <ul className="grid grid-cols-5 h-[var(--tabbar-h)]">
+          {PRIMARY_LINKS.map(({ href, short, icon }) => {
+            const active = isActive(href);
             return (
-              <Link
-                key={href}
-                href={href}
-                onClick={() => setMenuOpen(false)}
-                className={`block px-4 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                  active
-                    ? "bg-[#4F46E5] text-white"
-                    : "text-[#36324A] hover:bg-[#F2ECE1]"
-                }`}
-              >
-                {label}
-              </Link>
-            );
-          })}
-
-          <div className="pt-2 mt-2 border-t border-[#E5DEC9] space-y-1">
-            {ACCOUNT_LINKS.map(({ href, label }) => {
-              const active = pathname === href;
-              return (
+              <li key={href} className="flex">
                 <Link
-                  key={href}
                   href={href}
-                  onClick={() => setMenuOpen(false)}
-                  className={`block px-4 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                    active
-                      ? "bg-[#EEF2FF] text-[#4F46E5]"
-                      : "text-[#57536E] hover:bg-[#F2ECE1]"
+                  aria-current={active ? "page" : undefined}
+                  className={`relative flex-1 flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+                    active ? "text-fern" : "text-muted"
                   }`}
                 >
-                  {label}
+                  {active && (
+                    <span className="absolute top-0 inset-x-4 h-[3px] rounded-b bg-fern" aria-hidden="true" />
+                  )}
+                  <span className="relative">
+                    <Icon name={icon} />
+                    {href === "/jobs" && needsAnswerCount > 0 && (
+                      <span className="absolute -top-1.5 -right-3">
+                        <NeedsYouCount count={needsAnswerCount} />
+                      </span>
+                    )}
+                  </span>
+                  {short}
                 </Link>
-              );
-            })}
-          </div>
-
-          {isAuthenticated && (
-            <div className="pt-2 mt-2 border-t border-[#E5DEC9] flex items-center justify-between px-2">
-              <span className="text-xs text-[#7E7994] truncate max-w-[200px]">{email}</span>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
-              >
-                Log out
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </header>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
+    </>
   );
 }

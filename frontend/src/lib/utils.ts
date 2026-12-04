@@ -91,15 +91,16 @@ export const LEVEL_LABELS: Record<string, string> = {
 };
 
 export const LEVEL_COLORS: Record<string, string> = {
-  intern: "bg-purple-100 text-purple-700",
-  junior: "bg-green-100 text-green-700",
-  mid: "bg-blue-100 text-blue-700",
-  senior: "bg-orange-100 text-orange-700",
-  lead: "bg-amber-100 text-amber-700",
-  principal: "bg-red-100 text-red-700",
-  director: "bg-red-200 text-red-800",
-  manager: "bg-gray-200 text-gray-700",
-  other: "bg-gray-100 text-gray-500",
+  // Level is information, not state, so every level shares one neutral chip.
+  intern: "bg-surface-2 text-ink-2",
+  junior: "bg-surface-2 text-ink-2",
+  mid: "bg-surface-2 text-ink-2",
+  senior: "bg-surface-2 text-ink-2",
+  lead: "bg-surface-2 text-ink-2",
+  principal: "bg-surface-2 text-ink-2",
+  director: "bg-surface-2 text-ink-2",
+  manager: "bg-surface-2 text-ink-2",
+  other: "bg-surface-2 text-muted",
 };
 
 // ─── Job source labels ────────────────────────────────────────────────────────
@@ -127,13 +128,13 @@ export const SOURCE_LABELS: Record<string, string> = {
 // ─── Match verdict ─────────────────────────────────────────────────────────────
 
 export const VERDICT_STYLE: Record<string, string> = {
-  apply: "bg-green-100 text-green-800 border-green-300",
-  maybe: "bg-yellow-100 text-yellow-800 border-yellow-300",
-  skip: "bg-red-100 text-red-700 border-red-300",
+  apply: "bg-fern-soft text-fern-hover border-fern/30",
+  maybe: "bg-surface-2 text-ink-2 border-line",
+  skip: "bg-rose-50 text-rose-700 border-rose-200",
 };
 
 export const VERDICT_LABEL: Record<string, string> = {
-  apply: "✓ Apply",
-  maybe: "~ Maybe",
-  skip: "✗ Skip",
+  apply: "Strong match",
+  maybe: "Maybe",
+  skip: "Weak match",
 };

@@ -20,20 +20,20 @@ export function MatchButton({
       const r = await api.jobs.analyzeMatch(jobId);
       onResult(r);
     } catch {
-      setError("Could not check match");
+      setError("Rating failed. Check your AI key in Settings.");
     } finally {
       setLoading(false);
     }
   }
 
-  if (error) return <span className="text-xs text-red-500">{error}</span>;
+  if (error) return <span className="text-xs text-rose-700">{error}</span>;
   return (
     <button
       onClick={analyze}
       disabled={loading}
-      className="text-xs text-blue-600 hover:text-blue-800 border border-blue-200 rounded px-2 py-0.5 disabled:opacity-50 whitespace-nowrap"
+      className="h-8 px-2.5 text-xs font-semibold text-fern-hover border border-fern/40 rounded-control hover:bg-fern-soft disabled:opacity-50 whitespace-nowrap"
     >
-      {loading ? "…" : "AI Match"}
+      {loading ? "Rating…" : "Rate match"}
     </button>
   );
 }

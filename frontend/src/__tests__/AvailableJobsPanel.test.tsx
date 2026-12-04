@@ -1,12 +1,14 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AvailableJobsPanel } from "@/components/jobs/AvailableJobsPanel";
-import { api, QueuedJobItem } from "@/lib/api";
+import { api, QueuedJobItem, QueuePageParams } from "@/lib/api";
+import { postedAgo } from "@/components/jobs/AvailableJobsPanel";
 
 vi.mock("@/lib/api", () => ({
   api: {
     jobs: {
       getQueue: vi.fn(),
+      getQueuePage: vi.fn(),
       getConfig: vi.fn(),
       getSearchStatus: vi.fn(),
       autoApply: vi.fn(),
@@ -53,7 +55,7 @@ function makeJob(idx: number): QueuedJobItem {
   };
 }
 
-describe("AvailableJobsPanel pagination & mobile Auto-Apply", () => {
+describe("AvailableJobsPanel server paging & mobile Auto-Apply", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     (api.jobs.getConfig as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -71,27 +73,67 @@ describe("AvailableJobsPanel pagination & mobile Auto-Apply", () => {
     });
   });
 
-  it("paginates 25 jobs at 20 per page and advances to page 2", async () => {
-    const jobs = Array.from({ length: 25 }, (_, i) => makeJob(i + 1));
-    (api.jobs.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue(jobs);
+  /** Fake server: pages through `all` like GET /jobs/queue/page. */
+  function serveJobs(all: QueuedJobItem[]) {
+    (api.jobs.getQueuePage as ReturnType<typeof vi.fn>).mockImplementation(async (p: QueuePageParams) => {
+      const offset = p.offset ?? 0;
+      const limit = p.limit ?? 30;
+      return {
+        items: all.slice(offset, offset + limit),
+        total: all.length,
+        offset,
+        limit,
+        facets: { sources: ["linkedin"], locations: ["Gurugram"], levels: ["other"], unscored: all.length },
+      };
+    });
+  }
+
+  it("loads the first page from the server, then the next page on Load more", async () => {
+    serveJobs(Array.from({ length: 45 }, (_, i) => makeJob(i + 1)));
 
     render(<AvailableJobsPanel />);
 
     await waitFor(() => {
       expect(screen.getByText("Software Developer 1")).toBeInTheDocument();
     });
-    expect(screen.queryByText("Software Developer 21")).not.toBeInTheDocument();
-    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    expect(screen.queryByText("Software Developer 31")).not.toBeInTheDocument();
+    expect(api.jobs.getQueuePage).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: 0, limit: 30, status: "queued", order: "best" })
+    );
 
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more jobs" }));
 
-    expect(screen.getByText("Software Developer 21")).toBeInTheDocument();
-    expect(screen.queryByText("Software Developer 1")).not.toBeInTheDocument();
-    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText("Software Developer 31")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Software Developer 1")).toBeInTheDocument();
+    expect(api.jobs.getQueuePage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 30 }));
+    expect(screen.queryByRole("button", { name: "Load more jobs" })).not.toBeInTheDocument();
+  });
+
+  it("sends the search text to the server instead of filtering in the browser", async () => {
+    serveJobs([makeJob(1)]);
+    render(<AvailableJobsPanel />);
+    await waitFor(() => expect(screen.getByText("Software Developer 1")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("Search jobs"), { target: { value: "python" } });
+
+    await waitFor(() => {
+      expect(api.jobs.getQueuePage).toHaveBeenLastCalledWith(expect.objectContaining({ q: "python", offset: 0 }));
+    });
+  });
+
+  it("formats the posted date as a relative age", () => {
+    const now = Date.UTC(2026, 11, 4, 12);
+    expect(postedAgo(null, now)).toBeNull();
+    expect(postedAgo("2026-12-04T08:00:00", now)).toBe("today");
+    expect(postedAgo("2026-12-03T08:00:00", now)).toBe("1 day ago");
+    expect(postedAgo("2026-11-29T08:00:00", now)).toBe("5 days ago");
+    expect(postedAgo("2026-11-01T08:00:00", now)).toBe("4 weeks ago");
   });
 
   it("triggers cloud Auto-Apply for a job without requiring desktop extension", async () => {
-    (api.jobs.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue([makeJob(1)]);
+    serveJobs([makeJob(1)]);
     (api.jobs.autoApply as ReturnType<typeof vi.fn>).mockResolvedValue({
       status: "applying",
       id: "job-1",
@@ -104,7 +146,7 @@ describe("AvailableJobsPanel pagination & mobile Auto-Apply", () => {
       expect(screen.getByText("Software Developer 1")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Auto-Apply" }));
+    fireEvent.click(screen.getByRole("button", { name: "Auto-apply" }));
 
     await waitFor(() => {
       expect(api.jobs.autoApply).toHaveBeenCalledWith("job-1");

@@ -32,8 +32,8 @@ export function Hero3D() {
     const COUNT = 2000;
     const positions = new Float32Array(COUNT * 3);
     const colors = new Float32Array(COUNT * 3);
-    const indigo = new THREE.Color("#4F46E5");
-    const matcha = new THREE.Color("#10B981");
+    const indigo = new THREE.Color("#1F6B4F"); // fern
+    const matcha = new THREE.Color("#E8A317"); // marigold
     for (let i = 0; i < COUNT; i++) {
       // Fibonacci sphere for even distribution
       const y = 1 - (i / (COUNT - 1)) * 2;
@@ -62,7 +62,7 @@ export function Hero3D() {
     const core = new THREE.Mesh(
       new THREE.IcosahedronGeometry(1.45, 1),
       new THREE.MeshBasicMaterial({
-        color: "#4F46E5", wireframe: true, transparent: true, opacity: 0.14,
+        color: "#1F6B4F", wireframe: true, transparent: true, opacity: 0.14,
       })
     );
     scene.add(core);

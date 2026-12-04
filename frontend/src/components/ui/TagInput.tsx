@@ -45,12 +45,12 @@ export function TagInput({
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKey}
           placeholder={placeholder}
-          className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="flex-1 min-w-0 border border-gray-300 rounded-control px-3 h-11 text-sm"
         />
         <button
           type="button"
           onClick={handleAdd}
-          className="px-4 py-2 bg-gray-100 rounded-lg text-sm hover:bg-gray-200"
+          className="shrink-0 h-11 px-4 bg-gray-100 rounded-control text-sm font-semibold hover:bg-gray-200"
         >
           Add
         </button>

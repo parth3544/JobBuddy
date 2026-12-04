@@ -3,145 +3,155 @@
 @tailwind utilities;
 
 /* ════════════════════════════════════════════════════════════════════════════
-   JobBuddy Design System — "Warm Oat & Electric Indigo"
-   60% Warm Oat Canvas (#FAF7F2) · 30% Warm Ivory Surfaces (#FFFDF9) ·
-   10% Electric Indigo (#4F46E5) + Matcha Mint (#10B981) accents.
+   JobBuddy — "Fern & Marigold"
+   Color is state, not decoration:
+     fern      done for you, primary actions, the brand
+     marigold  needs you — a question to answer, a job to open yourself
+   Everything else is ink on a cool sage canvas with 1px lines. No gradients,
+   no decorative shadows. Tokens are RGB triplets so Tailwind can add alpha.
    ════════════════════════════════════════════════════════════════════════════ */
 
 :root {
-  --bg:           #FAF7F2;
-  --bg-subtle:    #F2ECE1;
-  --surface:      #FFFDF9;
-  --surface-2:    #F6F1E8;
-  --border:       #E5DEC9;
-  --border-2:     #D4CBB3;
-  --text:         #1E1B2E;
-  --text-dim:     #57536E;
-  --muted:        #7E7994;
-  --primary:      #4F46E5;
-  --primary-hover:#4338CA;
-  --primary-soft: #EEF2FF;
-  --accent:       #10B981;
-  --accent-soft:  #ECFDF5;
+  --canvas:        242 244 240;  /* #F2F4F0 */
+  --surface:       255 255 255;  /* #FFFFFF */
+  --surface-2:     232 236 229;  /* #E8ECE5 */
+  --line:          213 219 209;  /* #D5DBD1 */
+  --line-2:        185 194 180;  /* #B9C2B4 */
+  --ink:            21  35  28;  /* #15231C */
+  --ink-2:          60  74  66;  /* #3C4A42 */
+  --muted:         96 110 102;   /* #606E66 */
+  --fern:           31 107  79;  /* #1F6B4F */
+  --fern-hover:     23  84  62;  /* #17543E */
+  --fern-soft:     221 237 228;  /* #DDEDE4 */
+  --marigold:      232 163  23;  /* #E8A317 */
+  --marigold-soft: 252 239 210;  /* #FCEFD2 */
+  --marigold-ink:  122  82   0;  /* #7A5200 */
+
+  /* Height of the mobile bottom tab bar (NavBar), used for page padding. */
+  --tabbar-h: 64px;
 }
 
 html {
   color-scheme: light;
   scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
-  background:
-    radial-gradient(80% 50% at 90% -5%, rgba(79, 70, 229, 0.08) 0%, transparent 55%),
-    radial-gradient(70% 50% at 5% 105%, rgba(16, 185, 129, 0.08) 0%, transparent 55%),
-    var(--bg);
-  background-attachment: fixed;
-  color: var(--text);
+  background: rgb(var(--canvas));
+  color: rgb(var(--ink));
   font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "tnum" 1; /* numbers line up in counts and tables */
 }
 
 h1, h2, h3, h4, .font-display {
   font-family: var(--font-display), var(--font-sans), ui-sans-serif, sans-serif;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+  font-feature-settings: normal;
 }
 
-code, pre, .font-mono {
-  font-family: var(--font-mono), ui-monospace, monospace;
+::selection { background: rgb(var(--fern) / 0.18); color: rgb(var(--ink)); }
+
+/* Visible keyboard focus everywhere; no ring for mouse clicks. */
+:focus-visible {
+  outline: 2px solid rgb(var(--fern));
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
-/* Scrollbar + selection */
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb {
-  background: rgba(30, 27, 46, 0.16);
-  border-radius: 999px;
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
-::-webkit-scrollbar-thumb:hover { background: rgba(30, 27, 46, 0.28); }
-::selection { background: rgba(79, 70, 229, 0.18); color: var(--text); }
 
-/* ── Bento cards + reusable effects ───────────────────────────────────────── */
+/* ── Panels ───────────────────────────────────────────────────────────────── */
 
 @layer components {
-  .glass {
-    background: rgba(255, 253, 249, 0.85);
-    border: 1px solid var(--border);
-    backdrop-filter: blur(14px);
+  /* Legacy class names kept so every page picks up the new look. */
+  .bento-card,
+  .panel {
+    background: rgb(var(--surface));
+    border: 1px solid rgb(var(--line));
+    border-radius: 10px;
   }
-  .bento-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    box-shadow: 0 2px 12px rgba(30, 27, 46, 0.04);
+  .glass {
+    background: rgb(var(--surface));
+    border: 1px solid rgb(var(--line));
   }
   .glow-text {
-    background: linear-gradient(120deg, #1E1B2E 0%, #4F46E5 55%, #059669 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
+    color: rgb(var(--ink));
   }
 }
 
-/* ── Semantic remap for existing utility classes ──────────────────────────── */
+/* ── Semantic remap for Tailwind grey/blue utilities used across pages ─────── */
+/* Older components use stock grey/blue classes. These map them onto the
+   tokens so the whole app stays on one palette without touching every file. */
 
 @layer utilities {
-  /* Surfaces */
-  .bg-white {
-    background-color: var(--surface) !important;
-  }
-  .bg-gray-50  { background-color: var(--bg-subtle) !important; }
-  .bg-gray-100 { background-color: var(--surface-2) !important; }
-  .hover\:bg-gray-50:hover  { background-color: var(--surface-2) !important; }
-  .hover\:bg-gray-100:hover { background-color: #EBE4D6 !important; }
+  .bg-white    { background-color: rgb(var(--surface)) !important; }
+  .bg-gray-50  { background-color: rgb(var(--canvas)) !important; }
+  .bg-gray-100 { background-color: rgb(var(--surface-2)) !important; }
+  .bg-gray-200 { background-color: rgb(var(--line)) !important; }
+  .hover\:bg-gray-50:hover  { background-color: rgb(var(--canvas)) !important; }
+  .hover\:bg-gray-100:hover { background-color: rgb(var(--surface-2)) !important; }
 
-  /* Text */
-  .text-gray-900 { color: var(--text) !important; }
-  .text-gray-800 { color: var(--text) !important; }
-  .text-gray-700 { color: #36324A !important; }
-  .text-gray-600 { color: var(--text-dim) !important; }
-  .text-gray-500 { color: var(--muted) !important; }
-  .text-gray-400 { color: #8F8AA3 !important; }
-  .hover\:text-gray-900:hover { color: var(--text) !important; }
-  .hover\:text-gray-700:hover { color: #36324A !important; }
+  .text-gray-900, .text-gray-800 { color: rgb(var(--ink)) !important; }
+  .text-gray-700 { color: rgb(var(--ink-2)) !important; }
+  .text-gray-600, .text-gray-500 { color: rgb(var(--muted)) !important; }
+  .text-gray-400 { color: rgb(var(--muted) / 0.8) !important; }
+  .hover\:text-gray-900:hover, .hover\:text-gray-700:hover { color: rgb(var(--ink)) !important; }
 
-  /* Borders / dividers */
-  .border-gray-100 { border-color: #EDE7DA !important; }
-  .border-gray-200 { border-color: var(--border) !important; }
-  .border-gray-300 { border-color: var(--border-2) !important; }
-  .divide-gray-200 > :not([hidden]) ~ :not([hidden]) { border-color: var(--border) !important; }
-  .divide-gray-100 > :not([hidden]) ~ :not([hidden]) { border-color: #EDE7DA !important; }
+  .border-gray-100 { border-color: rgb(var(--surface-2)) !important; }
+  .border-gray-200 { border-color: rgb(var(--line)) !important; }
+  .border-gray-300 { border-color: rgb(var(--line-2)) !important; }
+  .divide-gray-200 > :not([hidden]) ~ :not([hidden]),
+  .divide-gray-100 > :not([hidden]) ~ :not([hidden]) { border-color: rgb(var(--line)) !important; }
 
-  /* Brand blues → Electric Indigo */
-  .text-blue-600 { color: var(--primary) !important; }
-  .text-blue-700 { color: var(--primary-hover) !important; }
-  .text-blue-800 { color: #3730A3 !important; }
-  .hover\:text-blue-800:hover { color: #3730A3 !important; }
-  .bg-blue-600 {
-    background-color: var(--primary) !important;
-  }
-  .bg-blue-700, .hover\:bg-blue-700:hover {
-    background-color: var(--primary-hover) !important;
-  }
-  .bg-blue-50 { background-color: var(--primary-soft) !important; }
-  .bg-blue-100 { background-color: #E0E7FF !important; }
-  .border-blue-200 { border-color: #C7D2FE !important; }
-  .text-blue-500 { color: var(--primary) !important; }
+  /* Blue / indigo → fern */
+  .text-blue-500, .text-blue-600, .text-indigo-600 { color: rgb(var(--fern)) !important; }
+  .text-blue-700, .text-blue-800, .text-indigo-700, .text-indigo-950,
+  .hover\:text-blue-800:hover { color: rgb(var(--fern-hover)) !important; }
+  .bg-blue-600, .bg-indigo-600 { background-color: rgb(var(--fern)) !important; }
+  .bg-blue-700, .hover\:bg-blue-700:hover, .hover\:bg-indigo-700:hover { background-color: rgb(var(--fern-hover)) !important; }
+  .bg-blue-50, .bg-indigo-50 { background-color: rgb(var(--fern-soft) / 0.6) !important; }
+  .bg-blue-100, .bg-indigo-100 { background-color: rgb(var(--fern-soft)) !important; }
+  .border-blue-200, .border-indigo-200 { border-color: rgb(var(--fern) / 0.3) !important; }
 
-  /* Soft elevation shadows */
-  .shadow, .shadow-sm, .shadow-md, .shadow-lg {
-    box-shadow: 0 4px 20px rgba(30, 27, 46, 0.06) !important;
-  }
+  /* Amber / yellow / orange → marigold ("needs you") */
+  .bg-amber-50, .bg-yellow-50, .bg-orange-50 { background-color: rgb(var(--marigold-soft) / 0.7) !important; }
+  .bg-amber-100, .bg-yellow-100, .bg-orange-100 { background-color: rgb(var(--marigold-soft)) !important; }
+  .text-amber-700, .text-amber-800, .text-amber-900,
+  .text-yellow-700, .text-yellow-800, .text-orange-700, .text-orange-800 { color: rgb(var(--marigold-ink)) !important; }
+  .border-amber-200, .border-yellow-200, .border-orange-200 { border-color: rgb(var(--marigold) / 0.45) !important; }
+
+  /* Flat surfaces: only menus and the mobile bars lift off the page. */
+  .shadow, .shadow-sm { box-shadow: none !important; }
+  .shadow-md, .shadow-lg { box-shadow: 0 8px 24px rgb(var(--ink) / 0.10) !important; }
+
+  .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 }
 
 /* ── Native form controls ─────────────────────────────────────────────────── */
 
 input, select, textarea {
-  background-color: var(--surface);
-  color: var(--text);
+  background-color: rgb(var(--surface));
+  color: rgb(var(--ink));
 }
-input::placeholder, textarea::placeholder { color: var(--muted); }
+input::placeholder, textarea::placeholder { color: rgb(var(--muted)); }
 input:focus, select:focus, textarea:focus {
   outline: none;
-  border-color: var(--primary) !important;
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
+  border-color: rgb(var(--fern)) !important;
+  box-shadow: 0 0 0 3px rgb(var(--fern) / 0.16);
 }
-select option { background-color: var(--surface); color: var(--text); }
-input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
+select option { background-color: rgb(var(--surface)); color: rgb(var(--ink)); }
+input[type="checkbox"], input[type="radio"] { accent-color: rgb(var(--fern)); }
+
+/* Phones zoom into inputs smaller than 16px — stop that on touch screens. */
+@media (max-width: 640px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea {
+    font-size: 16px;
+  }
+}

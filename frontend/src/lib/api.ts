@@ -63,11 +63,27 @@ export interface LLMSettingsResponse {
   api_key_hint: string;
   api_key_hints?: string[];
   embedding_capable: boolean;
+  /** Set when the saved model cannot be used (e.g. a retired Gemini model). */
+  model_warning?: string | null;
 }
 
 export interface AvailableModelOption {
   id: string;
   label: string;
+  /** True for models a free Gemini (AI Studio) key can normally call. */
+  free_tier?: boolean;
+}
+
+export type LLMTestStatus = "ok" | "invalid_key" | "model_unavailable" | "quota" | "error";
+
+export interface LLMTestResult {
+  status: LLMTestStatus;
+  message: string;
+  model_name: string;
+  suggested_model?: string | null;
+  switched_to?: string | null;
+  retry_after_seconds?: number | null;
+  key_results: { key_hint: string; status: LLMTestStatus }[];
 }
 
 export interface Application {
@@ -78,7 +94,9 @@ export interface Application {
   platform: string;
   status: string;
   avg_confidence: number;
-  ai_answers: Record<string, { value: string | string[]; confidence: number; reasoning: string }>;
+  /** null in slim history lists; load with api.history.get(id). */
+  ai_answers: Record<string, { value: string | string[]; confidence: number; reasoning: string }> | null;
+  error_message?: string | null;
   created_at: string;
 }
 
@@ -135,6 +153,10 @@ export interface JobSearchConfig {
   // Auto-pilot
   auto_pilot_enabled: boolean;
   auto_submit_delay: number;
+  // Smart autopilot guardrails (backend/app/services/autopilot_policy.py)
+  autopilot_min_match_score?: number;      // 1-5
+  autopilot_allow_ai_answers?: boolean;
+  autopilot_company_cooldown_days?: number; // 0 = off
   // Platforms to auto-search
   platforms: string[];
   // How many days back each scraper looks for new postings
@@ -167,6 +189,35 @@ export interface QueuedJobItem {
   description: string | null;
   enrich_status: string | null;
   apply_mode?: "cloud" | "copilot";
+  /** Seniority the server filtered on (set by /jobs/queue/page). */
+  level?: string | null;
+  priority_score?: number | null;
+  /** When the employer published the job (ISO, UTC), if the source gives it. */
+  posted_at?: string | null;
+}
+
+/** Server-side sort for /jobs/queue/page. "best" = priority, then newest. */
+export type QueueOrder = "best" | "newest" | "score" | "salary";
+
+export interface QueuePageParams {
+  status?: string;          // "" = every status except pending_enrichment
+  matchConfigLocation?: boolean;
+  q?: string;
+  source?: string;
+  location?: string;
+  verdict?: string;
+  level?: string;           // "__config__" | "" | a level name
+  order?: QueueOrder;
+  offset?: number;
+  limit?: number;
+}
+
+export interface QueuePage {
+  items: QueuedJobItem[];
+  total: number;
+  offset: number;
+  limit: number;
+  facets: { sources: string[]; locations: string[]; levels: string[]; unscored: number };
 }
 
 export interface QueueStats {
@@ -530,6 +581,12 @@ export const api = {
       request<LLMSettingsResponse>(`/settings/llm/keys/${index}`, {
         method: "DELETE",
       }),
+    /** One tiny call per saved key; for Gemini, switches to a working free-tier model if needed. */
+    testLLM: (modelName?: string, autoSwitch = true) =>
+      request<LLMTestResult>("/settings/llm/test", {
+        method: "POST",
+        body: JSON.stringify({ model_name: modelName || undefined, auto_switch: autoSwitch }),
+      }),
     getModels: (provider: string) =>
       request<{ provider: string; models: AvailableModelOption[]; source: string }>(
         `/settings/models?provider=${encodeURIComponent(provider)}`
@@ -587,8 +644,10 @@ export const api = {
   },
 
   history: {
-    list: (limit = 20, offset = 0) =>
-      request<Application[]>(`/history?limit=${limit}&offset=${offset}`),
+    /** slim=true leaves out ai_answers (large); load them with get(id). */
+    list: (limit = 20, offset = 0, slim = false) =>
+      request<Application[]>(`/history?limit=${limit}&offset=${offset}${slim ? "&slim=true" : ""}`),
+    get: (id: string) => request<Application>(`/history/${id}`),
   },
 
   jobs: {
@@ -600,6 +659,23 @@ export const api = {
       request<QueuedJobItem[]>(
         `/jobs/queue?limit=${limit}${status ? `&status=${status}` : ""}${matchConfigLocation ? "&match_config_location=true" : ""}`
       ),
+    /** One page of jobs, filtered and sorted on the server (slim rows, no full description). */
+    getQueuePage: (p: QueuePageParams = {}) => {
+      const qs = new URLSearchParams();
+      qs.set("status", p.status ?? "queued");
+      qs.set("match_config_location", String(p.matchConfigLocation ?? true));
+      if (p.q) qs.set("q", p.q);
+      if (p.source) qs.set("source", p.source);
+      if (p.location) qs.set("location", p.location);
+      if (p.verdict) qs.set("verdict", p.verdict);
+      qs.set("level", p.level ?? "__config__");
+      qs.set("order", p.order ?? "best");
+      qs.set("offset", String(p.offset ?? 0));
+      qs.set("limit", String(p.limit ?? 30));
+      return request<QueuePage>(`/jobs/queue/page?${qs.toString()}`);
+    },
+    /** One job with its full description. */
+    getJob: (id: string) => request<QueuedJobItem>(`/jobs/queue/${id}`),
     getStats: () => request<QueueStats>("/jobs/queue/stats"),
     markDone: (id: string) => request<void>(`/jobs/queue/${id}/done`, { method: "POST" }),
     markFailed: (id: string, reason?: string) =>
@@ -613,7 +689,13 @@ export const api = {
     autoApply: (id: string) =>
       request<{ status: string; id: string; task_id: string }>(`/jobs/queue/${id}/auto-apply`, { method: "POST" }),
     autoApplyBulk: (ids: string[]) =>
-      request<{ dispatched: number; ids: string[] }>(`/jobs/queue/auto-apply-bulk`, {
+      request<{
+        dispatched: number;
+        ids: string[];
+        deferred?: number;
+        deferred_ids?: string[];
+        remaining_today?: number;
+      }>(`/jobs/queue/auto-apply-bulk`, {
         method: "POST",
         body: JSON.stringify({ ids }),
       }),
@@ -630,6 +712,12 @@ export const api = {
         tailored_text: string;
         tailored_tex?: string;
         saved_resume_id: string | null;
+        /** Job skills you have, in the order the resume now leads with. */
+        target_keywords?: string[];
+        /** Skills trimmed from the Skills section because this job does not need them. */
+        removed_skills?: string[];
+        /** Skills or numbers the AI tried to add that are not in your resume (not added). */
+        blocked_terms?: string[];
       }>(`/jobs/queue/${id}/tailor-resume?save_to_library=${saveToLibrary}`, { method: "POST" }),
     downloadTailoredPdf: async (id: string, texSource?: string, plainText?: string): Promise<Blob> => {
       const res = await fetch(`${BASE}/jobs/queue/${id}/tailor-resume/pdf`, {

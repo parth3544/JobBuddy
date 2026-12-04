@@ -6,13 +6,21 @@ import { NeedsAnswerPanel } from "@/components/jobs/NeedsAnswerPanel";
 import { api } from "@/lib/api";
 
 const TABS = [
-  { id: "jobs"         as const, label: "Jobs" },
-  { id: "needs-answer" as const, label: "Needs Answer" },
+  { id: "jobs" as const, label: "Found jobs" },
+  { id: "needs-answer" as const, label: "Needs you" },
 ];
+type TabId = typeof TABS[number]["id"];
 
 export default function JobsPage() {
-  const [tab, setTab] = useState<typeof TABS[number]["id"]>("jobs");
+  const [tab, setTab] = useState<TabId>("jobs");
   const [pausedCount, setPausedCount] = useState(0);
+
+  // Deep link from Home: /jobs?tab=needs-answer. Read once on mount (reading
+  // window here avoids a Suspense boundary for useSearchParams).
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get("tab");
+    if (requested === "needs-answer") setTab("needs-answer");
+  }, []);
 
   useEffect(() => {
     api.jobs.getBlockedFields()
@@ -20,48 +28,56 @@ export default function JobsPage() {
       .catch(() => {});
   }, [tab]);
 
+  function selectTab(id: TabId) {
+    setTab(id);
+    const url = id === "jobs" ? "/jobs" : `/jobs?tab=${id}`;
+    window.history.replaceState(null, "", url);
+  }
+
   return (
     <div>
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-6">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#1E1B2E] mb-1">
-            Jobs
-          </h1>
-          <p className="text-sm text-[#57536E]">
-            Scan for matching roles, auto-apply in the background, and answer any questions.
+      <div className="flex items-start justify-between gap-4 mb-6">
+        <div className="min-w-0">
+          <h1 className="font-display text-3xl sm:text-4xl font-bold text-ink">Jobs</h1>
+          <p className="text-sm text-muted mt-1 max-w-[60ch]">
+            JobBuddy applies to safe matches for you. Jobs marked &ldquo;Needs you&rdquo; wait for your answer or your login.
           </p>
         </div>
         <Link
           href="/settings"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FFFDF9] border border-[#D4CBB3] text-xs font-semibold text-[#1E1B2E] hover:bg-[#F2ECE1] transition-colors self-start sm:self-auto shrink-0"
+          className="shrink-0 inline-flex items-center h-10 px-3.5 rounded-control border border-line-2 bg-surface text-sm font-semibold text-ink hover:bg-surface-2 transition-colors"
         >
-          Search &amp; Domain Settings
+          <span className="sm:hidden">Settings</span>
+          <span className="hidden sm:inline">Search settings</span>
         </Link>
       </div>
 
-      <div className="flex gap-1.5 mb-6 overflow-x-auto pb-1 border-b border-[#E5DEC9]">
-        {TABS.map(({ id, label }) => (
-          <button
-            key={id}
-            onClick={() => setTab(id)}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors ${
-              tab === id
-                ? "border-[#4F46E5] text-[#4F46E5]"
-                : "border-transparent text-[#57536E] hover:text-[#1E1B2E]"
-            }`}
-          >
-            <span>{label}</span>
-            {id === "needs-answer" && pausedCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
-                {pausedCount}
-              </span>
-            )}
-          </button>
-        ))}
+      <div role="tablist" aria-label="Job lists" className="grid grid-cols-2 sm:inline-grid sm:grid-cols-2 gap-1 p-1 mb-5 rounded-panel bg-surface-2 border border-line">
+        {TABS.map(({ id, label }) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              role="tab"
+              aria-selected={active}
+              onClick={() => selectTab(id)}
+              className={`inline-flex items-center justify-center gap-2 h-10 px-4 rounded-control text-sm font-semibold whitespace-nowrap transition-colors ${
+                active ? "bg-surface text-ink border border-line" : "text-muted hover:text-ink border border-transparent"
+              }`}
+            >
+              {label}
+              {id === "needs-answer" && pausedCount > 0 && (
+                <span className="inline-flex min-w-[20px] h-5 items-center justify-center rounded-full px-1.5 bg-marigold text-ink text-[11px] font-bold">
+                  {pausedCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      <div className="bento-card rounded-2xl p-4 sm:p-6">
-        {tab === "jobs"         && <AvailableJobsPanel />}
+      <div className="panel p-3 sm:p-6">
+        {tab === "jobs" && <AvailableJobsPanel />}
         {tab === "needs-answer" && <NeedsAnswerPanel />}
       </div>
     </div>

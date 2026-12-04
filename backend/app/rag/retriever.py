@@ -23,16 +23,12 @@ def _collection_name(user_id: str) -> str:
 
 
 def _get_embedding_fn(provider: str, api_key: str):
-    if provider == "gemini":
-        from langchain_google_genai import GoogleGenerativeAIEmbeddings
-        return GoogleGenerativeAIEmbeddings(
-            model="models/text-embedding-004",
-            google_api_key=api_key,
-        )
-    if provider == "openai":
-        from langchain_openai import OpenAIEmbeddings
-        return OpenAIEmbeddings(model="text-embedding-3-small", api_key=api_key)
-    raise ValueError(f"Unsupported provider: {provider!r}")
+    # Must be the SAME model the embedder used at ingestion: a different model
+    # gives vectors of another size/space, so every search failed or returned
+    # noise. (This used text-embedding-004 while the embedder used
+    # gemini-embedding-001, which many free Gemini keys are limited to.)
+    from app.rag.embedder import _get_embedding_fn as _ingest_embedding_fn
+    return _ingest_embedding_fn(provider, api_key)
 
 
 def retrieve(

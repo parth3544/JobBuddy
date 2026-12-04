@@ -77,6 +77,9 @@ CRITICAL rules for specific field types:
 
 _PROFILE_MATCHERS: list[tuple[list[str], str]] = [
     # (keywords to look for in label, profile_attribute_name)
+    # ORDER MATTERS: first match wins. Email must come before location —
+    # "Email Address" contains "address" and was filled with the city.
+    (["email", "e-mail"],                                    "_email"),
     (["full name", "your name", "applicant name"],          "full_name"),
     (["first name"],                                         "_first_name"),
     (["last name", "surname", "family name"],                "_last_name"),
@@ -85,7 +88,6 @@ _PROFILE_MATCHERS: list[tuple[list[str], str]] = [
                                                              "location"),
     (["linkedin"],                                           "linkedin_url"),
     (["github", "github profile"],                           "github_url"),
-    (["email", "email address"],                             "_email"),
 ]
 
 

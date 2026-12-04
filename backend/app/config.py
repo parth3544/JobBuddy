@@ -1,3 +1,5 @@
+import re
+
 from pydantic_settings import BaseSettings
 
 
@@ -52,16 +54,30 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
 
     def get_cors_origins(self) -> list[str]:
-        origins = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
-        if "chrome-extension://*" not in origins:
-            origins.append("chrome-extension://*")
-        return origins
+        # Starlette matches allow_origins EXACTLY, so a "chrome-extension://*"
+        # entry never matched anything. Extension origins go through
+        # get_cors_origin_regex() instead.
+        return [
+            o.strip()
+            for o in self.cors_origins.split(",")
+            if o.strip() and not o.strip().startswith("chrome-extension://")
+        ]
+
+    # Optional comma-separated Chrome extension IDs to allow. Empty = allow any
+    # extension origin (the API still requires a valid JWT on every private route).
+    cors_extension_ids: str = ""
+
+    def get_cors_origin_regex(self) -> str:
+        ids = [i.strip() for i in self.cors_extension_ids.split(",") if i.strip()]
+        if ids:
+            return r"^chrome-extension://(" + "|".join(re.escape(i) for i in ids) + r")$"
+        return r"^chrome-extension://[a-p]{32}$"
 
     def validate_production_secrets(self) -> None:
         """Fail fast on startup if production runs with placeholder secrets."""
         if self.debug:
             return
-        insecure_markers = ("change-me", "dev-secret", "dev-encryption")
+        insecure_markers = ("change-me", "replace-with", "dev-secret", "dev-encryption")
         if len(self.secret_key) < 16 or any(m in self.secret_key for m in insecure_markers):
             raise RuntimeError(
                 "Refusing to start in production (DEBUG=false) with an insecure SECRET_KEY."

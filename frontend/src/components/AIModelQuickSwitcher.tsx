@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 interface ModelOption {
   id: string;
   label: string;
+  free_tier?: boolean;
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -24,6 +25,7 @@ export function AIModelQuickSwitcher({ className = "" }: { className?: string })
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
+  const [warning, setWarning] = useState<string>("");
 
   useEffect(() => {
     let active = true;
@@ -37,6 +39,7 @@ export function AIModelQuickSwitcher({ className = "" }: { className?: string })
         activeProvider = llm.provider || "gemini";
         activeModel = llm.model_name || activeModel;
         keyConfigured = true;
+        if (active) setWarning(llm.model_warning ?? "");
       } catch {
         keyConfigured = false;
       }
@@ -70,6 +73,7 @@ export function AIModelQuickSwitcher({ className = "" }: { className?: string })
     try {
       const updated = await api.settings.saveLLM(provider, "", nextModel);
       setModelName(updated.model_name);
+      setWarning(updated.model_warning ?? "");
       setStatusMsg("Model updated.");
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : "Could not update model.");
@@ -84,36 +88,37 @@ export function AIModelQuickSwitcher({ className = "" }: { className?: string })
       : [{ id: modelName, label: modelName }, ...models];
 
   return (
-    <div className={`bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 ${className}`}>
+    <div className={`rounded-control border border-line bg-canvas px-4 py-3 ${className}`}>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <label htmlFor="ai-model-quick-select" className="text-xs font-semibold text-gray-700">
+            <label htmlFor="ai-model-quick-select" className="text-sm font-semibold text-ink">
               Active AI Model ({PROVIDER_LABELS[provider] ?? provider})
             </label>
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-200 text-gray-700">
-              {source === "live" ? "live models" : "available models"}
+            <span className="text-xs px-1.5 py-0.5 rounded-control bg-surface-2 text-ink-2">
+              {source === "live" ? "your key's models" : "common models"}
             </span>
           </div>
           {!hasKey && (
-            <p className="text-xs text-amber-700 mt-0.5">
-              No personal API key saved yet —{" "}
-              <Link href="/settings" className="underline font-medium">
-                Configure API key in Settings
+            <p className="text-sm text-marigold-ink mt-0.5">
+              No API key saved yet.{" "}
+              <Link href="/settings" className="underline font-semibold">
+                Add one in Settings
               </Link>{" "}
-              to switch models.
+              to choose a model.
             </p>
           )}
+          {warning && <p className="text-sm text-marigold-ink mt-0.5">{warning}</p>}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             id="ai-model-quick-select"
             aria-label="Active AI Model"
             value={modelName}
             disabled={!hasKey || saving || options.length === 0}
             onChange={(e) => handleModelChange(e.target.value)}
-            className="border border-gray-300 bg-white rounded px-2.5 py-1.5 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
+            className="h-10 max-w-full border border-line-2 bg-surface rounded-control px-2.5 text-sm text-ink disabled:bg-surface-2 disabled:text-muted"
           >
             {options.map((m) => (
               <option key={m.id} value={m.id}>
@@ -121,8 +126,8 @@ export function AIModelQuickSwitcher({ className = "" }: { className?: string })
               </option>
             ))}
           </select>
-          {statusMsg && <span className="text-xs text-green-700 font-medium">{statusMsg}</span>}
-          {errorMsg && <span className="text-xs text-red-600">{errorMsg}</span>}
+          {statusMsg && <span role="status" className="text-sm text-fern-hover font-semibold">{statusMsg}</span>}
+          {errorMsg && <span role="alert" className="text-sm text-rose-700">{errorMsg}</span>}
         </div>
       </div>
     </div>

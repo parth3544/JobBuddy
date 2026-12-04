@@ -188,7 +188,7 @@ export function NeedsAnswerPanel() {
                     onKeyDown={(e) => e.key === "Enter" && handleAddAnswer(question)}
                     placeholder="Your answer..."
                     autoFocus
-                    className="flex-1 border border-gray-300 rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="flex-1 min-w-0 border border-gray-300 rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                   <Button size="sm" onClick={() => handleAddAnswer(question)} loading={saving} loadingText="...">
                     Save

@@ -68,7 +68,12 @@ def classify_apply_mode(job_url: str, source: str | None = None) -> str:
     if any(dom in u for dom in _COPILOT_DOMAINS):
         return "copilot"
     # Public ATS boards (Greenhouse, Lever, Ashby, Google Forms, SmartRecruiters, career pages)
-    if any(pub in u for pub in ("greenhouse.io", "lever.co", "ashbyhq.com", "docs.google.com/forms", "smartrecruiters.com", "jobvite.com")):
+    # Ashby and SmartRecruiters build the application form with JavaScript in
+    # the browser: the server-side cloud filler finds 0 fields there (verified
+    # 2026-12-04), so those jobs go to the browser helper ("Open and fill").
+    if any(js in u for js in ("ashbyhq.com", "smartrecruiters.com")):
+        return "copilot"
+    if any(pub in u for pub in ("greenhouse.io", "lever.co", "docs.google.com/forms", "jobvite.com")):
         return "cloud"
     if (source or "").lower() in _COPILOT_SOURCES:
         return "copilot"

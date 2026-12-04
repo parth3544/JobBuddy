@@ -5,6 +5,9 @@ ENDPOINTS:
   GET  /jobs/config               — get current search config (or defaults)
   PUT  /jobs/config               — save / update search config
   GET  /jobs/queue                — list queued jobs (extension polls this)
+  GET  /jobs/queue/page           — one page of jobs for the dashboard (slim rows,
+                                    server-side filter / sort / search, facets, total)
+  GET  /jobs/queue/{id}           — one job with its full description
   POST /jobs/queue/bulk           — extension submits bulk-discovered jobs
   POST /jobs/queue/{id}/done      — mark a queued job as applied (called by extension)
   POST /jobs/queue/{id}/failed    — mark a queued job as failed
@@ -32,6 +35,12 @@ from app.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.job_search import JobSearchConfig, QueuedJob
+from app.services.apply_quota import (
+    DEFAULT_MAX_DAILY,
+    consume_slot_stmt,
+    mark_claimed,
+    remaining_slots,
+)
 from app.services.career_pages import (
     normalize_career_pages,
     extract_career_page_urls,
@@ -75,6 +84,10 @@ class JobSearchConfigRequest(BaseModel):
     # Auto-pilot
     auto_pilot_enabled: bool = False
     auto_submit_delay: int = Field(default=5, ge=3, le=30)
+    # Smart autopilot guardrails — see app/services/autopilot_policy.py
+    autopilot_min_match_score: int = Field(default=4, ge=1, le=5)
+    autopilot_allow_ai_answers: bool = False
+    autopilot_company_cooldown_days: int = Field(default=30, ge=0, le=365)
     # Platforms to auto-search (defaults to LinkedIn only for backwards compat)
     platforms: list[str] = Field(default_factory=lambda: ["linkedin"])
     # How many days back each scraper should look for new postings
@@ -103,6 +116,9 @@ class JobSearchConfigResponse(BaseModel):
     youtube_sources: list[str]
     auto_pilot_enabled: bool
     auto_submit_delay: int
+    autopilot_min_match_score: int = 4
+    autopilot_allow_ai_answers: bool = False
+    autopilot_company_cooldown_days: int = 30
     platforms: list[str]
     search_days: int
 
@@ -136,6 +152,11 @@ class QueuedJobResponse(BaseModel):
     description: str | None = None
     enrich_status: str | None = None
     apply_mode: str = "cloud"
+    # Set by /queue/page so the UI shows the same level the server filters on.
+    level: str | None = None
+    priority_score: int | None = None
+    # When the employer published the job (from the ATS API), if known.
+    posted_at: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -181,7 +202,7 @@ class PauseJobRequest(BaseModel):
 
 @router.get("/career-catalog")
 async def get_career_catalog(current_user: User = Depends(get_current_user)):
-    """Return predefined career-page packages and the 250+ curated company catalog."""
+    """Return the career-page packages and the catalog of live ATS job boards."""
     from app.worker.career_page_catalog import CATALOG, get_catalog_packages
 
     return {
@@ -193,6 +214,7 @@ async def get_career_catalog(current_user: User = Depends(get_current_user)):
                 "url": e.url,
                 "ats": e.ats,
                 "package": e.package,
+                "packages": list(e.packages),
                 "regions": e.regions or ["global"],
             }
             for e in CATALOG
@@ -280,6 +302,9 @@ async def save_search_config(
         "youtube_sources": body.youtube_sources,
         "auto_pilot_enabled": body.auto_pilot_enabled,
         "auto_submit_delay": body.auto_submit_delay,
+        "autopilot_min_match_score": body.autopilot_min_match_score,
+        "autopilot_allow_ai_answers": body.autopilot_allow_ai_answers,
+        "autopilot_company_cooldown_days": body.autopilot_company_cooldown_days,
         "platforms": body.platforms or ["linkedin"],
         "search_days": body.search_days,
     }
@@ -342,6 +367,12 @@ def _config_to_response(cfg: JobSearchConfig) -> JobSearchConfigResponse:
         youtube_sources=cfg.youtube_sources or [],
         auto_pilot_enabled=cfg.auto_pilot_enabled,
         auto_submit_delay=cfg.auto_submit_delay or 5,
+        autopilot_min_match_score=getattr(cfg, "autopilot_min_match_score", None) or 4,
+        autopilot_allow_ai_answers=bool(getattr(cfg, "autopilot_allow_ai_answers", False)),
+        autopilot_company_cooldown_days=(
+            30 if getattr(cfg, "autopilot_company_cooldown_days", None) is None
+            else cfg.autopilot_company_cooldown_days
+        ),
         platforms=cfg.platforms or ["linkedin"],
         search_days=cfg.search_days or 7,
     )
@@ -349,34 +380,55 @@ def _config_to_response(cfg: JobSearchConfig) -> JobSearchConfigResponse:
 
 # ─── Queue endpoints ──────────────────────────────────────────────────────────
 
-@router.get("/queue", response_model=list[QueuedJobResponse])
-async def list_queue(
-    status: str | None = None,
-    limit: int = 50,
-    include_pending: bool = False,
-    match_config_location: bool = False,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Returns the job queue. The Chrome extension polls this to find jobs to apply to.
+def _freshness_col():
+    """COALESCE(posted_at, queued_at); queued_at alone until the posted_at migration runs."""
+    posted = getattr(QueuedJob, "posted_at", None)
+    return func.coalesce(posted, QueuedJob.queued_at) if posted is not None else QueuedJob.queued_at
 
-    pending_enrichment jobs (ETL in-progress) are hidden by default so the user only
-    sees jobs that have passed full config matching. Pass include_pending=true to see them.
+
+def _freshness(j: QueuedJob) -> datetime:
+    return getattr(j, "posted_at", None) or j.queued_at or datetime.min
+
+
+# user_id -> (signature, kept job ids). Per process; see _load_queue_rows.
+_CFG_FILTER_CACHE: dict[str, tuple[tuple, set]] = {}
+
+
+async def _load_queue_rows(
+    db: AsyncSession,
+    user: User,
+    status: str | None,
+    include_pending: bool,
+    match_config_location: bool,
+    limit: int | None = None,
+    need_description: bool = False,
+) -> tuple[list[QueuedJob], JobSearchConfig | None]:
+    """
+    Queue rows after read-time dedupe and (optionally) config matching.
+
+    PERFORMANCE: the full `description` (up to 8 KB per job) is deferred unless the
+    degree check needs it (match_config_location). Before this, every Jobs page
+    load pulled and serialized every description: ~2.5 MB for 500 jobs.
     """
     import asyncio
+    from sqlalchemy.orm import defer
     from app.worker.location_matcher import location_matches_config
 
-    q = select(QueuedJob).where(QueuedJob.user_id == current_user.id)
+    q = select(QueuedJob).where(QueuedJob.user_id == user.id)
     if status:
         q = q.where(QueuedJob.status == status)
     elif not include_pending:
         q = q.where(QueuedJob.status != "pending_enrichment")
-    # Highest-priority jobs first (easy-apply, salary match, keyword hit),
-    # newest as tiebreak — the copilot consumes from the front of this list.
-    q = q.order_by(desc(QueuedJob.priority_score), desc(QueuedJob.queued_at)).limit(limit)
-    result = await db.execute(q)
-    jobs = result.scalars().all()
+    if not need_description:
+        # Loaded separately below, only for jobs the config filter has not seen.
+        q = q.options(defer(QueuedJob.description))
+    # Highest-priority jobs first (priority_score includes skill overlap and
+    # freshness), newest posting as tiebreak — the copilot consumes from the
+    # front of this list.
+    q = q.order_by(desc(QueuedJob.priority_score), desc(_freshness_col()))
+    if limit is not None:
+        q = q.limit(limit)
+    jobs = list((await db.execute(q)).scalars().all())
 
     # Deduplicate on read by canonical URL and (normalized title, company)
     # and exclude jobs already submitted in applications so duplicates never reappear.
@@ -384,7 +436,7 @@ async def list_queue(
     from app.worker.queue_utils import canonical_url
 
     applied_rows = (
-        await db.execute(select(Application.job_url).where(Application.user_id == current_user.id))
+        await db.execute(select(Application.job_url).where(Application.user_id == user.id))
     ).scalars().all()
     applied_urls = {canonical_url(u) for u in applied_rows if u}
 
@@ -407,26 +459,45 @@ async def list_queue(
         deduped_jobs.append(j)
     jobs = deduped_jobs
 
-    if match_config_location:
+    cfg = (
+        await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == user.id))
+    ).scalar_one_or_none()
+
+    if match_config_location and cfg:
         from app.models.profile import UserProfile
         from app.worker.job_filters import (
             _check_experience_level,
             _check_degree_eligibility,
             extract_user_degree_rank,
         )
-        cfg_res = await db.execute(
-            select(JobSearchConfig).where(JobSearchConfig.user_id == current_user.id)
-        )
-        cfg = cfg_res.scalar_one_or_none()
-        prof_res = await db.execute(
-            select(UserProfile).where(UserProfile.user_id == current_user.id)
-        )
-        prof = prof_res.scalar_one_or_none()
+        prof = (
+            await db.execute(select(UserProfile).where(UserProfile.user_id == user.id))
+        ).scalar_one_or_none()
         user_deg_rank = extract_user_degree_rank(prof)
 
-        if cfg:
+        # The config filter (geo matching + degree regex over full descriptions)
+        # costs ~175 ms per 500 jobs. Its result only changes when the jobs, the
+        # config or the profile change, so cache the kept IDs under that signature.
+        sig = (
+            str(user.id), status, len(jobs), hash(tuple(j.id for j in jobs)),
+            cfg.updated_at, getattr(prof, "updated_at", None),
+        )
+        cached = _CFG_FILTER_CACHE.get(str(user.id))
+        if cached and cached[0] == sig:
+            kept_ids = cached[1]
+        else:
+            if need_description:
+                desc_by_id = {j.id: j.description for j in jobs}
+            else:
+                ids = [j.id for j in jobs]
+                desc_by_id = dict(
+                    (await db.execute(
+                        select(QueuedJob.id, QueuedJob.description).where(QueuedJob.id.in_(ids))
+                    )).all()
+                ) if ids else {}
+
             def _filter_by_cfg(items):
-                kept = []
+                kept = set()
                 for j in items:
                     if (cfg.location or cfg.remote_only) and not location_matches_config(
                         j.location, cfg.location, remote_only=bool(cfg.remote_only)
@@ -436,14 +507,212 @@ async def list_queue(
                         j.experience_years, cfg, j.job_title or ""
                     )[0]:
                         continue
-                    desc_text = j.description or j.description_snippet or ""
+                    desc_text = desc_by_id.get(j.id) or j.description_snippet or ""
                     if not _check_degree_eligibility(j.job_title or "", desc_text, user_deg_rank)[0]:
                         continue
-                    kept.append(j)
+                    kept.add(j.id)
                 return kept
-            jobs = await asyncio.to_thread(_filter_by_cfg, jobs)
+            kept_ids = await asyncio.to_thread(_filter_by_cfg, jobs)
+            _CFG_FILTER_CACHE[str(user.id)] = (sig, kept_ids)
+            if len(_CFG_FILTER_CACHE) > 500:
+                _CFG_FILTER_CACHE.pop(next(iter(_CFG_FILTER_CACHE)))
+        jobs = [j for j in jobs if j.id in kept_ids]
 
-    return [_job_to_response(j) for j in jobs]
+    return jobs, cfg
+
+
+@router.get("/queue", response_model=list[QueuedJobResponse])
+async def list_queue(
+    status: str | None = None,
+    limit: int = 50,
+    include_pending: bool = False,
+    match_config_location: bool = False,
+    slim: bool = False,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Returns the job queue. The Chrome extension polls this to find jobs to apply to.
+
+    pending_enrichment jobs (ETL in-progress) are hidden by default so the user only
+    sees jobs that have passed full config matching. Pass include_pending=true to see them.
+    slim=true leaves out the full description (the dashboard uses /queue/page instead).
+    """
+    jobs, _ = await _load_queue_rows(
+        db, current_user, status, include_pending, match_config_location, limit=limit,
+        need_description=not slim,
+    )
+    out = [_job_to_response(j, with_description=not slim) for j in jobs]
+    return out
+
+
+# ── /queue/page: server-side filter, sort and paging for the dashboard ──────
+
+_CONFIG_LEVEL_MAP: dict[str, set[str]] = {
+    # Mirrors CONFIG_LEVEL_MAP in frontend/src/lib/jobFilters.ts
+    "entry": {"intern", "junior"},
+    "junior": {"junior", "intern"},
+    "internship": {"intern"},
+    "mid": {"mid"},
+    "associate": {"junior", "mid"},
+    "senior": {"senior"},
+    "lead": {"lead", "principal", "director", "manager"},
+    "exec": {"director"},
+}
+
+
+def _job_level(j: QueuedJob) -> str:
+    """Stored level, else experience range, else title words (same order as the UI used)."""
+    from app.worker.job_filters import detect_level, experience_to_level
+
+    if j.job_level:
+        return j.job_level
+    if j.experience_years:
+        lvl = experience_to_level(j.experience_years)
+        if lvl != "other":
+            return lvl
+    return detect_level(j.job_title or "")
+
+
+def _job_type(j: QueuedJob) -> str:
+    import re as _re
+
+    if j.job_type:
+        return j.job_type
+    t = (j.job_title or "").lower()
+    if _re.search(r"\b(intern|internship|trainee|apprentice)\b", t):
+        return "internship"
+    if _re.search(r"\b(contract|contractor|freelance)\b", t):
+        return "contract"
+    if _re.search(r"\bpart.?time\b", t):
+        return "part-time"
+    return "full-time"
+
+
+def _primary_city(loc: str | None) -> str:
+    if not loc:
+        return ""
+    if "remote" in loc.lower():
+        return "Remote"
+    return loc.split(",")[0].strip()
+
+
+def _salary_num(sal: str | None) -> float:
+    import re as _re
+
+    if not sal or _re.search(r"not\s+disclosed|n\.?a\.?|confidential", sal, _re.I):
+        return -1
+    m = _re.search(r"[\d.]+", sal.replace(",", ""))
+    if not m:
+        return -1
+    try:
+        n = float(m.group(0))
+    except ValueError:
+        return -1
+    return n * 1000 if "lpa" in sal.lower() else n
+
+
+class QueuePageResponse(BaseModel):
+    items: list[QueuedJobResponse]
+    total: int
+    offset: int
+    limit: int
+    facets: dict
+
+
+@router.get("/queue/page", response_model=QueuePageResponse)
+async def queue_page(
+    status: str = "queued",
+    match_config_location: bool = True,
+    q: str = "",
+    source: str = "",
+    location: str = "",
+    verdict: str = "",
+    level: str = "__config__",
+    order: str = "best",
+    offset: int = 0,
+    limit: int = 30,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    One page of jobs for the dashboard.
+
+    WHY: the dashboard used to download up to 500 full rows (2.5–4.7 MB with
+    descriptions) on every load and filter them in the browser. This endpoint
+    filters, sorts and pages on the server and returns slim rows (no full
+    description), the total, and the facet values for the filter dropdowns.
+
+    order: best (priority, then newest) | newest | score (AI match) | salary
+    level: "__config__" (levels from the search config) | "" (all) | a level name
+    status: a job status, or "" for every status except pending_enrichment
+    """
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    status_arg = status or None
+    jobs, cfg = await _load_queue_rows(
+        db, current_user, status_arg, False, match_config_location and status == "queued"
+    )
+
+    # Facets come from the full set, so dropdowns do not shrink as you filter.
+    levels_by_id = {j.id: _job_level(j) for j in jobs}
+    facets = {
+        "sources": sorted({j.source for j in jobs if j.source}),
+        "locations": sorted({c for c in (_primary_city(j.location) for j in jobs) if c}),
+        "levels": sorted(set(levels_by_id.values())),
+        "unscored": sum(1 for j in jobs if j.match_score is None),
+    }
+
+    allowed_levels: set[str] | None = None
+    if level == "__config__":
+        cfg_levels = list(cfg.experience_levels or []) if cfg else []
+        if cfg_levels:
+            allowed_levels = set().union(*(_CONFIG_LEVEL_MAP.get(l, {l}) for l in cfg_levels))
+    cfg_types = set(cfg.job_types or []) if cfg else set()
+    needle = q.strip().lower()
+
+    def keep(j: QueuedJob) -> bool:
+        lvl = levels_by_id[j.id]
+        if level == "__config__":
+            if allowed_levels and lvl != "other" and lvl not in allowed_levels:
+                return False
+        elif level and lvl != level:
+            return False
+        if cfg_types and _job_type(j) not in cfg_types:
+            return False
+        if source and (j.source or "") != source:
+            return False
+        if location and _primary_city(j.location) != location:
+            return False
+        if verdict and j.match_verdict != verdict:
+            return False
+        if needle:
+            hay = " ".join([
+                j.job_title or "", j.company_name or "", j.location or "",
+                " ".join(j.skills or []),
+            ]).lower()
+            if needle not in hay:
+                return False
+        return True
+
+    filtered = [j for j in jobs if keep(j)]
+
+    if order == "newest":
+        filtered.sort(key=_freshness, reverse=True)
+    elif order == "score":
+        filtered.sort(key=lambda j: (j.match_score is not None, j.match_score or 0, _freshness(j)), reverse=True)
+    elif order == "salary":
+        filtered.sort(key=lambda j: (_salary_num(j.salary_text), _freshness(j)), reverse=True)
+    # "best": already priority_score DESC, COALESCE(posted_at, queued_at) DESC from SQL
+
+    page = filtered[offset: offset + limit]
+    items = []
+    for j in page:
+        r = _job_to_response(j, with_description=False)
+        r.level = levels_by_id[j.id]
+        r.priority_score = j.priority_score
+        items.append(r)
+    return QueuePageResponse(items=items, total=len(filtered), offset=offset, limit=limit, facets=facets)
 
 
 @router.post("/queue/bulk", status_code=200)
@@ -534,17 +803,38 @@ async def queue_stats(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(
-        select(QueuedJob).where(QueuedJob.user_id == current_user.id)
-    )
-    jobs = result.scalars().all()
+    # GROUP BY in SQL: the old version loaded every row (with descriptions) to count them.
+    rows = (
+        await db.execute(
+            select(QueuedJob.status, func.count())
+            .where(QueuedJob.user_id == current_user.id)
+            .group_by(QueuedJob.status)
+        )
+    ).all()
     counts: dict[str, int] = {
         "queued": 0, "applying": 0, "done": 0,
         "failed": 0, "skipped": 0, "paused": 0, "pending_enrichment": 0,
     }
-    for j in jobs:
-        counts[j.status] = counts.get(j.status, 0) + 1
-    return QueueStats(total=len(jobs), **counts)
+    total = 0
+    for st, n in rows:
+        total += n
+        if st in counts:
+            counts[st] = n
+    return QueueStats(total=total, **counts)
+
+
+@router.get("/queue/{job_id}", response_model=QueuedJobResponse)
+async def get_queued_job(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """One job with its full description — loaded only when the UI needs it."""
+    job = await _get_job(job_id, current_user.id, db)
+    r = _job_to_response(job)
+    r.level = _job_level(job)
+    r.priority_score = job.priority_score
+    return r
 
 
 @router.get("/blocked-fields")
@@ -695,10 +985,9 @@ async def mark_job_applying(
     """Called by the extension auto-pilot just before it opens a job tab."""
     job = await _get_job(job_id, current_user.id, db)
     if job.status == "queued":
-        job.status = "applying"
-        # Timestamp the claim — the worker sweeper requeues 'applying' jobs
+        # Stamps the claim time — the worker sweeper requeues 'applying' jobs
         # stranded over an hour (extension crashed / tab killed mid-apply).
-        job.processed_at = datetime.utcnow()
+        mark_claimed(job)
         await db.commit()
     return {"status": job.status, "id": job_id}
 
@@ -710,28 +999,14 @@ async def mark_job_done(
     db: AsyncSession = Depends(get_db),
 ):
     """Called by the Chrome extension after it successfully submits a job application."""
-    from datetime import date
-    from sqlalchemy import update
     job = await _get_job(job_id, current_user.id, db)
     already_done = job.status == "done"
     job.status = "done"
     job.processed_at = datetime.utcnow()
     if not already_done:
-        now = datetime.utcnow()
-        # Lazily reset daily counter if last reset was on an earlier UTC day
-        if current_user.last_apply_reset and current_user.last_apply_reset.date() < date.today():
-            await db.execute(
-                update(User)
-                .where(User.id == current_user.id)
-                .values(daily_apply_count=1, last_apply_reset=now)
-            )
-        else:
-            # Atomic increment — avoids race condition when two tabs call /done simultaneously
-            await db.execute(
-                update(User)
-                .where(User.id == current_user.id)
-                .values(daily_apply_count=User.daily_apply_count + 1)
-            )
+        # Atomic increment with the day reset in the same UPDATE — two tabs that
+        # call /done at the same time both count, and a NULL reset date is safe.
+        await db.execute(consume_slot_stmt(current_user.id))
     await db.commit()
     return {"status": "done", "id": job_id}
 
@@ -815,6 +1090,15 @@ class BulkAutoApplyRequest(BaseModel):
     ids: list[str]
 
 
+async def _remaining_apply_slots(user: User, db: AsyncSession) -> int:
+    """Planning read of today's free apply slots (the task reserves atomically)."""
+    cfg = (
+        await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == user.id))
+    ).scalar_one_or_none()
+    max_daily = cfg.max_daily_applies if cfg else DEFAULT_MAX_DAILY
+    return remaining_slots(user.daily_apply_count, user.last_apply_reset, max_daily)
+
+
 @router.post("/queue/{job_id}/auto-apply")
 async def trigger_cloud_auto_apply(
     job_id: str,
@@ -829,9 +1113,14 @@ async def trigger_cloud_auto_apply(
     if job.status not in ("queued", "paused", "failed"):
         raise HTTPException(status_code=400, detail=f"Job is already '{job.status}'.")
 
+    if await _remaining_apply_slots(current_user, db) <= 0:
+        raise HTTPException(
+            status_code=429,
+            detail="Daily apply limit reached. The job stays queued for the next run.",
+        )
+
     from app.worker.tasks import cloud_auto_apply_task
-    job.status = "applying"
-    job.error_message = None
+    mark_claimed(job)
     await db.commit()
     task = cloud_auto_apply_task.delay(str(job.id), str(current_user.id))
     return {"status": "applying", "id": job_id, "task_id": task.id}
@@ -863,17 +1152,29 @@ async def trigger_cloud_auto_apply_bulk(
         )
     )
     jobs = res.scalars().all()
+    # Keep the caller's selection order, then send only as many jobs as there
+    # are slots left today. Each task still reserves its slot atomically; this
+    # cap only stops us from claiming jobs that would be turned away.
+    order = {jid: i for i, jid in enumerate(parsed_ids)}
+    jobs = sorted(jobs, key=lambda j: order.get(j.id, len(order)))
+    remaining = await _remaining_apply_slots(current_user, db)
     dispatched: list[str] = []
-    for job in jobs:
-        job.status = "applying"
-        job.error_message = None
+    for job in jobs[:remaining]:
+        mark_claimed(job)
         dispatched.append(str(job.id))
+    deferred = [str(j.id) for j in jobs[remaining:]]
     await db.commit()
 
     for jid in dispatched:
         cloud_auto_apply_task.delay(jid, str(current_user.id))
 
-    return {"dispatched": len(dispatched), "ids": dispatched}
+    return {
+        "dispatched": len(dispatched),
+        "ids": dispatched,
+        "deferred": len(deferred),
+        "deferred_ids": deferred,
+        "remaining_today": max(0, remaining - len(dispatched)),
+    }
 
 
 @router.post("/queue/{job_id}/tailor-resume")
@@ -887,8 +1188,8 @@ async def tailor_resume_for_queued_job(
     Create a job-specific tailored resume from the user's base/best resume for
     this queued job's description. Optionally saves it to SavedResumes.
     """
-    from app.models.profile import UserProfile, SavedResume
-    from app.services.resume_tailor import select_best_resume_for_apply, tailor_resume_for_job
+    from app.models.profile import UserProfile, SavedResume, LLMSettings
+    from app.services.resume_tailor import pick_source_resume, tailor_resume_for_job
 
     job = await _get_job(job_id, current_user.id, db)
     pres = await db.execute(select(UserProfile).where(UserProfile.user_id == current_user.id))
@@ -902,20 +1203,30 @@ async def tailor_resume_for_queued_job(
 
     job_desc = job.description or job.description_snippet or ""
     base_text = profile.resume_text or ""
-    if base_text or saved_resumes:
-        chosen = await select_best_resume_for_apply(
+    if overleaf_tex.strip():
+        # The uploaded template is the resume to edit: its plain text is the source.
+        chosen_text = ""
+        chosen_label = (profile.structured_data or {}).get("overleaf_filename") or "Overleaf Template"
+    elif base_text or saved_resumes:
+        # Pick the source only. Tailoring happens once, below (this used to
+        # tailor twice: inside select_best_resume_for_apply and again here).
+        chosen_text, chosen_label, _ = pick_source_resume(
             saved_resumes=saved_resumes,
             base_resume_text=base_text,
             resume_mode=getattr(profile, "resume_mode", "auto_select"),
             job_title=job.job_title or "",
-            company_name=job.company_name or "",
             job_description=job_desc,
         )
-        chosen_text = chosen["resume_text"] or base_text
-        chosen_label = chosen["label"]
+        chosen_text = chosen_text or base_text
     else:
-        chosen_text = ""
-        chosen_label = (profile.structured_data or {}).get("overleaf_filename") or "Overleaf Template"
+        chosen_text, chosen_label = "", "Profile Resume"
+
+    cfg = (
+        await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == current_user.id))
+    ).scalar_one_or_none()
+    llm_cfg = (
+        await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))
+    ).scalar_one_or_none()
 
     tailored = await tailor_resume_for_job(
         chosen_text,
@@ -923,6 +1234,8 @@ async def tailor_resume_for_queued_job(
         company_name=job.company_name or "",
         job_description=job_desc,
         overleaf_tex=overleaf_tex or None,
+        search_keywords=list(cfg.keywords or []) if cfg else [],
+        llm_settings=llm_cfg,
         profile_meta={
             "full_name": profile.full_name or "",
             "email": current_user.email or "",
@@ -961,6 +1274,12 @@ async def tailor_resume_for_queued_job(
         "tailored_text": tailored["tailored_text"],
         "tailored_tex": tailored.get("tailored_tex", ""),
         "saved_resume_id": saved_id,
+        # Job skills the candidate has, in the order the resume now leads with.
+        "target_keywords": tailored.get("target_keywords", []),
+        # Skills taken out of the Skills section (not needed for this job / filler).
+        "removed_skills": tailored.get("removed_skills", []),
+        # Skills or numbers the AI tried to add that the source resume does not support.
+        "blocked_terms": tailored.get("blocked_terms", []),
     }
 
 
@@ -1104,6 +1423,20 @@ async def get_search_status(
     }
 
 
+SEARCH_COOLDOWN_MIN = 10
+POST_SCAN_COOLDOWN_MIN = 30
+
+
+def search_cooldown_minutes_left(last_run_at: datetime | None, now: datetime | None = None) -> int:
+    """Minutes until a manual search is allowed again (0 = allowed now)."""
+    if last_run_at is None:
+        return 0
+    now = now or datetime.utcnow()
+    elapsed = (now - last_run_at).total_seconds()
+    left = SEARCH_COOLDOWN_MIN * 60 - elapsed
+    return 0 if left <= 0 else max(1, int(left // 60) + (1 if left % 60 else 0))
+
+
 @router.post("/trigger")
 async def trigger_search(
     current_user: User = Depends(get_current_user),
@@ -1119,7 +1452,25 @@ async def trigger_search(
     if not cfg.keywords:
         raise HTTPException(status_code=400, detail="Search config has no keywords.")
 
-    from app.worker.tasks import search_all_platforms_task, mark_search_active
+    from app.worker.tasks import search_all_platforms_task, mark_search_active, is_search_active
+
+    # Do not scrape the same boards again and again. Found jobs are saved, so
+    # a second search minutes later only adds load (and LinkedIn 429s).
+    if is_search_active(str(current_user.id)):
+        raise HTTPException(
+            status_code=409,
+            detail="A search is already running. New jobs show up here as they are found.",
+        )
+    wait_min = search_cooldown_minutes_left(cfg.last_run_at)
+    if wait_min > 0:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "JobBuddy searched a few minutes ago and saved what it found. "
+                f"You can search again in {wait_min} min."
+            ),
+        )
+
     mark_search_active(str(current_user.id))
     task = search_all_platforms_task.delay(str(current_user.id))
     platforms = cfg.platforms or ["linkedin"]
@@ -1190,7 +1541,22 @@ async def scan_post_sources(
     if not cfg.keywords:
         raise HTTPException(status_code=400, detail="Add search keywords first.")
 
-    from app.worker.tasks import scan_post_sources_task
+    # Each post scan spends ~10 SerpAPI calls per keyword: allow one per 30 min.
+    from app.worker.tasks import scan_post_sources_task, _redis_client
+    cooldown_key = f"jobbuddy:posts_scanned:{current_user.id}"
+    try:
+        r = _redis_client()
+        ttl = r.ttl(cooldown_key)
+        if ttl and ttl > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Posts were scanned recently. You can scan them again in {max(1, ttl // 60)} min.",
+            )
+        r.set(cooldown_key, "1", ex=POST_SCAN_COOLDOWN_MIN * 60)
+    except HTTPException:
+        raise
+    except Exception:
+        pass  # Redis down: do not block the scan
     task = scan_post_sources_task.delay(str(current_user.id))
 
     from app.models.profile import LLMSettings
@@ -1311,7 +1677,7 @@ async def _get_job(job_id: str, user_id: uuid.UUID, db: AsyncSession) -> QueuedJ
     return job
 
 
-def _job_to_response(j: QueuedJob) -> QueuedJobResponse:
+def _job_to_response(j: QueuedJob, with_description: bool = True) -> QueuedJobResponse:
     return QueuedJobResponse(
         id=str(j.id),
         job_url=j.job_url,
@@ -1333,8 +1699,9 @@ def _job_to_response(j: QueuedJob) -> QueuedJobResponse:
         experience_years=j.experience_years,
         job_level=j.job_level,
         job_type=j.job_type,
-        description=j.description,
+        description=j.description if with_description else None,
         enrich_status=j.enrich_status,
+        posted_at=(lambda d: d.isoformat() if d else None)(getattr(j, "posted_at", None)),
     )
 
 
@@ -1357,14 +1724,10 @@ async def analyze_job_match(
     Use the user's LLM to score how well this job fits their profile.
     Saves the result on the QueuedJob row for future display.
     """
-    import json
-    import re as _re
+    from app.models.profile import UserProfile, LLMSettings
+    from app.services.job_match import MatchScoringError, score_job_match
 
     job = await _get_job(job_id, current_user.id, db)
-
-    # Load user profile
-    from app.models.profile import UserProfile, LLMSettings
-    from app.services.crypto import decrypt
 
     profile_res = await db.execute(
         select(UserProfile).where(UserProfile.user_id == current_user.id)
@@ -1373,7 +1736,6 @@ async def analyze_job_match(
     if not profile:
         raise HTTPException(status_code=400, detail="Complete your profile first")
 
-    # Load LLM settings
     llm_res = await db.execute(
         select(LLMSettings).where(LLMSettings.user_id == current_user.id)
     )
@@ -1381,72 +1743,12 @@ async def analyze_job_match(
     if not llm_cfg or not llm_cfg.encrypted_api_key:
         raise HTTPException(status_code=400, detail="Configure an LLM API key in Settings first")
 
-    api_key = decrypt(llm_cfg.encrypted_api_key)
-
-    # Build profile summary
-    resume_snippet = (profile.resume_text or "")[:3000]
-    structured = profile.structured_data or {}
-    skills = structured.get("skills", [])
-    exp = structured.get("experience", [])
-    exp_summary = "; ".join(
-        f"{e.get('title','')} at {e.get('company','')}" for e in (exp[:3] if isinstance(exp, list) else [])
-    )
-
-    prompt = f"""You are a career advisor. Analyze whether this user should apply for this job.
-
-USER PROFILE:
-Name: {profile.full_name or "Not provided"}
-Skills: {", ".join(skills) if skills else "See resume"}
-Recent experience: {exp_summary or "See resume"}
-Resume/Bio:
-{resume_snippet}
-
-JOB LISTING:
-Title: {job.job_title or "Unknown"}
-Company: {job.company_name or "Unknown"}
-Location: {job.location or "Unknown"}
-Salary: {job.salary_text or "Not specified"}
-Description: {job.description_snippet or "Not available"}
-
-Rate the match and respond with ONLY valid JSON (no markdown):
-{{
-  "score": <1-5>,
-  "verdict": "<apply|maybe|skip>",
-  "reason": "<1-2 sentence explanation why they should or shouldn't apply>",
-  "missing": ["<skill or requirement they lack>"]
-}}
-
-Score guide: 5=perfect fit, 4=strong match, 3=worth trying, 2=stretch, 1=poor fit.
-verdict: apply(score≥4), maybe(score=3), skip(score≤2)."""
-
-    from app.agent.llm_client import get_llm, get_api_keys, run_with_key_rotation
-    from langchain_core.messages import HumanMessage
-
-    api_keys = get_api_keys(llm_cfg)
-    if not api_keys:
-        raise HTTPException(status_code=400, detail="Configure an LLM API key in Settings first")
-
-    response = await run_with_key_rotation(
-        api_keys,
-        lambda key: get_llm(llm_cfg.provider, key, llm_cfg.model_name).ainvoke([HumanMessage(content=prompt)]),
-    )
-    content = getattr(response, "content", str(response))
-
-    # Parse JSON from response
-    m = _re.search(r'\{[\s\S]*\}', content)
-    if not m:
-        raise HTTPException(status_code=500, detail="LLM returned unexpected format")
     try:
-        data = json.loads(m.group())
-    except json.JSONDecodeError:
-        raise HTTPException(status_code=500, detail="Could not parse LLM response as JSON")
-
-    score = max(1, min(5, int(data.get("score", 3))))
-    verdict = data.get("verdict", "maybe")
-    if verdict not in ("apply", "maybe", "skip"):
-        verdict = "apply" if score >= 4 else ("maybe" if score == 3 else "skip")
-    reason = str(data.get("reason", ""))
-    missing = [str(s) for s in (data.get("missing") or [])]
+        result = await score_job_match(job, profile, llm_cfg)
+    except MatchScoringError as exc:
+        status = 400 if "API key" in str(exc) else 500
+        raise HTTPException(status_code=status, detail=str(exc))
+    score, verdict, reason, missing = result.score, result.verdict, result.reason, result.missing
 
     # Persist on the job row
     job.match_score = score

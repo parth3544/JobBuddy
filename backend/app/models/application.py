@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import String, DateTime, Text, ForeignKey, JSON, Float, UniqueConstraint, Index
+from sqlalchemy import String, DateTime, Text, ForeignKey, JSON, Float, UniqueConstraint, Index, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -12,6 +12,8 @@ class Application(Base):
     __tablename__ = "applications"
     __table_args__ = (
         UniqueConstraint("user_id", "job_url", name="uq_applications_user_job"),
+        # Same index as migration l2a3b4c5d6e7 (fresh databases are built with create_all).
+        Index("ix_applications_user_created", "user_id", text("created_at DESC")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

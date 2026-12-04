@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import String, DateTime, Boolean, Integer, Text, ForeignKey, JSON, UniqueConstraint, SmallInteger
+from sqlalchemy import String, DateTime, Boolean, Integer, Text, ForeignKey, JSON, UniqueConstraint, SmallInteger, Index, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -52,6 +52,10 @@ class JobSearchConfig(Base):
     # Auto-pilot: extension auto-submits forms without user review
     auto_pilot_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     auto_submit_delay: Mapped[int] = mapped_column(Integer, default=5)    # Seconds countdown before auto-submit
+    # Smart autopilot guardrails (see app/services/autopilot_policy.py)
+    autopilot_min_match_score: Mapped[int] = mapped_column(Integer, default=4, server_default="4")        # 1–5
+    autopilot_allow_ai_answers: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    autopilot_company_cooldown_days: Mapped[int] = mapped_column(Integer, default=30, server_default="30")  # 0 = off
 
     last_run_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -73,6 +77,12 @@ class QueuedJob(Base):
     __tablename__ = "queued_jobs"
     __table_args__ = (
         UniqueConstraint("user_id", "job_url", name="uq_queued_jobs_user_url"),
+        # Same index as migration l2a3b4c5d6e7, declared here so a fresh database
+        # (start.sh: create_all + stamp) gets it too. Serves the paged job list.
+        Index(
+            "ix_queued_jobs_user_status_priority",
+            "user_id", "status", text("priority_score DESC"), text("queued_at DESC"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -122,5 +132,7 @@ class QueuedJob(Base):
 
     queued_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     processed_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    # When the employer published the job (from the ATS API), naive UTC. Ranks fresh jobs first.
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="queued_jobs")

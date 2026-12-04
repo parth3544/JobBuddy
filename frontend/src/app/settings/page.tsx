@@ -1,14 +1,9 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
-import { api, LLMSettingsResponse, AvailableModelOption } from "@/lib/api";
+import { useState, useEffect } from "react";
+import { api } from "@/lib/api";
 import { Button, SectionCard, FormField, AlertMessage } from "@/components/ui";
 import { SearchConfigForm } from "@/components/jobs/SearchConfigForm";
-
-const PROVIDERS = [
-  { value: "gemini",    label: "Google Gemini (free tier via AI Studio)", defaultModel: "gemini-2.5-flash" },
-  { value: "openai",    label: "OpenAI (GPT-4o)",                         defaultModel: "gpt-4o" },
-  { value: "anthropic", label: "Anthropic (Claude)",                      defaultModel: "claude-sonnet-4-6" },
-];
+import { LLMSettingsPanel } from "@/components/settings/LLMSettingsPanel";
 
 // ─── Shared saved-key row ─────────────────────────────────────────────────────
 
@@ -92,267 +87,6 @@ function PasswordInput({ value, onChange, placeholder, className = "" }: {
 }
 
 // ─── LLM section ──────────────────────────────────────────────────────────────
-
-function LLMSection() {
-  const [current, setCurrent]         = useState<LLMSettingsResponse | null>(null);
-  const [provider, setProvider]       = useState("gemini");
-  const [apiKey, setApiKey]           = useState("");
-  const [extraKey, setExtraKey]       = useState("");
-  const [model, setModel]             = useState("gemini-2.5-flash");
-  const [customModel, setCustomModel] = useState("");
-  const [models, setModels]           = useState<AvailableModelOption[]>([]);
-  const [modelSource, setModelSource] = useState<string>("curated");
-  const [loadingModels, setLoadingModels] = useState(false);
-  const [saving, setSaving]           = useState(false);
-  const [addingKey, setAddingKey]     = useState(false);
-  const [removingIdx, setRemovingIdx] = useState<number | null>(null);
-  const [msg, setMsg]                 = useState<{ type: "ok" | "err"; text: string } | null>(null);
-
-  const loadModels = useCallback(async (p: string) => {
-    setLoadingModels(true);
-    try {
-      const res = await api.settings.getModels(p);
-      setModels(res.models);
-      setModelSource(res.source);
-    } catch {
-      setModels([]);
-    } finally {
-      setLoadingModels(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    api.settings.getLLM().then((s) => {
-      setCurrent(s);
-      setProvider(s.provider);
-      setModel(s.model_name);
-      loadModels(s.provider);
-    }).catch(() => {
-      loadModels("gemini");
-    });
-  }, [loadModels]);
-
-  function onProviderChange(p: string) {
-    setProvider(p);
-    const def = PROVIDERS.find((x) => x.value === p)?.defaultModel ?? "";
-    setModel(def);
-    setCustomModel("");
-    loadModels(p);
-  }
-
-  const effectiveModel = model === "__custom__" ? customModel.trim() : model.trim();
-  const hasSavedForProvider = Boolean(current && current.provider === provider);
-  const savedHints = hasSavedForProvider
-    ? (current?.api_key_hints && current.api_key_hints.length > 0
-        ? current.api_key_hints
-        : current?.api_key_hint ? [current.api_key_hint] : [])
-    : [];
-
-  // If the saved/current model isn't in the dropdown options, include it so <select> stays in sync
-  const dropdownModels = models.some((m) => m.id === model) || model === "__custom__" || !model
-    ? models
-    : [{ id: model, label: `${model} (current)` }, ...models];
-
-  async function handleSave(e: React.FormEvent) {
-    e.preventDefault();
-    const parsedKeys = apiKey
-      .split(/[\n,]+/)
-      .map((k) => k.trim())
-      .filter(Boolean);
-
-    if (parsedKeys.length === 0 && !hasSavedForProvider) {
-      setMsg({ type: "err", text: "At least one API key is required." });
-      return;
-    }
-    setSaving(true); setMsg(null);
-    try {
-      const saved = await api.settings.saveLLM(
-        provider,
-        parsedKeys.length === 1 ? parsedKeys[0] : undefined,
-        effectiveModel || undefined,
-        parsedKeys.length > 1 ? parsedKeys : undefined,
-      );
-      setCurrent(saved);
-      setApiKey("");
-      setMsg({
-        type: "ok",
-        text: parsedKeys.length > 0
-          ? `Settings saved (${saved.api_key_hints?.length ?? 1} key(s) encrypted at rest).`
-          : `Model updated to ${saved.model_name}.`,
-      });
-      if (provider === "gemini") loadModels("gemini");
-    } catch (err) {
-      setMsg({ type: "err", text: err instanceof Error ? err.message : "Save failed." });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleAddKey(e: React.FormEvent) {
-    e.preventDefault();
-    if (!extraKey.trim()) return;
-    setAddingKey(true); setMsg(null);
-    try {
-      const updated = await api.settings.addLLMKey(extraKey.trim());
-      setCurrent(updated);
-      setExtraKey("");
-      setMsg({ type: "ok", text: `Backup API key added (${updated.api_key_hints?.length ?? 1} total).` });
-    } catch (err) {
-      setMsg({ type: "err", text: err instanceof Error ? err.message : "Failed to add key." });
-    } finally {
-      setAddingKey(false);
-    }
-  }
-
-  async function handleRemoveKey(idx: number) {
-    setRemovingIdx(idx); setMsg(null);
-    try {
-      const updated = await api.settings.deleteLLMKey(idx);
-      setCurrent(updated);
-      setMsg({ type: "ok", text: "API key removed." });
-    } catch (err) {
-      setMsg({ type: "err", text: err instanceof Error ? err.message : "Failed to remove key." });
-    } finally {
-      setRemovingIdx(null);
-    }
-  }
-
-  return (
-    <SectionCard
-      title={current ? "Update LLM Provider" : "Configure LLM Provider"}
-      description="Used by the AI agent to fill application forms, answer questions, and match jobs. Keys are encrypted at rest and never returned after saving."
-    >
-      {current && (
-        <div className="bg-green-50 border border-green-200 rounded-lg p-4 mb-5 text-sm text-green-700 space-y-1">
-          <p className="font-medium text-green-800">Currently configured</p>
-          <p>Provider: <strong>{current.provider}</strong> &middot; Model: <strong>{current.model_name}</strong></p>
-          <p>Active keys: <strong>{current.api_key_hints?.length || 1}</strong> (switches automatically if one hits a limit)</p>
-          {!current.embedding_capable && (
-            <p className="text-yellow-700 mt-1">
-              Note: Resume search is not available with Anthropic. Switch to Gemini or OpenAI to enable it.
-            </p>
-          )}
-        </div>
-      )}
-
-      {savedHints.length > 0 && (
-        <div className="mb-5 space-y-2">
-          <p className="text-sm font-medium text-gray-700">Saved API Keys</p>
-          <div className="space-y-2">
-            {savedHints.map((h, i) => (
-              <div key={`${h}-${i}`} className="flex items-center gap-3 p-2.5 bg-gray-50 rounded-lg border border-gray-200">
-                <span className="text-xs font-medium text-gray-500 w-20 flex-shrink-0">
-                  {i === 0 ? "Key #1 (Primary)" : `Key #${i + 1}`}
-                </span>
-                <span className="text-sm font-mono text-gray-700 flex-1 truncate">{h}</span>
-                {savedHints.length > 1 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleRemoveKey(i)}
-                    loading={removingIdx === i}
-                    loadingText="Removing..."
-                    className="text-red-600 hover:text-red-700 flex-shrink-0"
-                  >
-                    Remove
-                  </Button>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <form onSubmit={handleAddKey} className="flex gap-2 pt-1">
-            <div className="flex-1">
-              <PasswordInput
-                value={extraKey}
-                onChange={setExtraKey}
-                placeholder={provider === "gemini" ? "Add a backup Gemini key (AIzaSy...)" : "Add another backup API key"}
-              />
-            </div>
-            <Button type="submit" variant="secondary" loading={addingKey} loadingText="Adding...">
-              + Add Key
-            </Button>
-          </form>
-        </div>
-      )}
-
-      <form onSubmit={handleSave} className="space-y-4">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Provider</label>
-          <select value={provider} onChange={(e) => onProviderChange(e.target.value)}
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-            {PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-          </select>
-        </div>
-
-        <div>
-          <div className="flex items-center justify-between mb-1">
-            <label className="block text-sm font-medium text-gray-700">Model</label>
-            <button
-              type="button"
-              onClick={() => loadModels(provider)}
-              disabled={loadingModels}
-              className="text-xs text-blue-600 hover:underline disabled:opacity-50"
-            >
-              {loadingModels ? "Loading..." : `Refresh models (${modelSource})`}
-            </button>
-          </div>
-          <select
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            {dropdownModels.map((m) => (
-              <option key={m.id} value={m.id}>{m.label}</option>
-            ))}
-            <option value="__custom__">Custom model ID...</option>
-          </select>
-          {model === "__custom__" && (
-            <input
-              type="text"
-              value={customModel}
-              onChange={(e) => setCustomModel(e.target.value)}
-              placeholder="Enter custom model name (e.g. gemini-2.5-flash-preview-05-20)"
-              className="mt-2 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          )}
-        </div>
-
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">
-            {hasSavedForProvider ? "Replace All Keys (optional — leave blank to keep existing keys)" : "API Key(s)"}
-          </label>
-          {provider === "gemini" && !hasSavedForProvider ? (
-            <textarea
-              rows={3}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder={"AIzaSy... (paste one key, or multiple keys one per line)"}
-              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          ) : (
-            <PasswordInput
-              value={apiKey}
-              onChange={setApiKey}
-              placeholder={provider === "gemini" ? "AIzaSy... (leave blank to only update model)" : provider === "openai" ? "sk-..." : "sk-ant-..."}
-            />
-          )}
-          {provider === "gemini" && (
-            <p className="text-xs text-gray-400 mt-1">
-              Get free keys at <span className="font-medium text-gray-600">aistudio.google.com &rarr; Get API Key</span>. Adding multiple keys lets the agent rotate automatically if one hits its quota.
-            </p>
-          )}
-        </div>
-
-        <AlertMessage msg={msg} />
-        <Button type="submit" loading={saving} loadingText="Saving...">
-          {hasSavedForProvider ? "Update LLM Settings" : "Save LLM Key(s)"}
-        </Button>
-      </form>
-    </SectionCard>
-  );
-}
 
 // ─── SerpAPI section ──────────────────────────────────────────────────────────
 
@@ -816,22 +550,22 @@ export default function SettingsPage() {
 
   return (
     <div>
-      <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#1E1B2E] mb-1">
+      <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink mb-1">
         Settings
       </h1>
-      <p className="text-sm text-[#57536E] mb-6">
+      <p className="text-sm text-ink-2 mb-6">
         Configure your job domains, search preferences, AI providers, and platform integrations.
       </p>
 
-      <div className="flex gap-1.5 mb-6 overflow-x-auto pb-1 border-b border-[#E5DEC9]">
+      <div className="flex gap-1.5 mb-6 overflow-x-auto pb-1 border-b border-line">
         {SETTINGS_TABS.map(({ id, label }) => (
           <button
             key={id}
             onClick={() => setTab(id)}
             className={`px-4 py-2 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors ${
               tab === id
-                ? "border-[#4F46E5] text-[#4F46E5]"
-                : "border-transparent text-[#57536E] hover:text-[#1E1B2E]"
+                ? "border-fern text-fern"
+                : "border-transparent text-ink-2 hover:text-ink"
             }`}
           >
             {label}
@@ -840,14 +574,14 @@ export default function SettingsPage() {
       </div>
 
       {tab === "sources" && (
-        <div className="bento-card rounded-2xl p-4 sm:p-6">
+        <div className="bento-card rounded-panel p-4 sm:p-6">
           <SearchConfigForm onSaved={() => {}} />
         </div>
       )}
 
       {tab === "keys" && (
         <>
-          <LLMSection />
+          <LLMSettingsPanel />
           <GmailSection />
           <SerpApiSection />
           <TelegramSection />

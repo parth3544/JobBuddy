@@ -8,17 +8,17 @@ export default function TermsPage() {
         <Link href="/">
           <JobBuddyLogo size="md" />
         </Link>
-        <Link href="/login" className="text-xs font-semibold text-[#4F46E5] hover:underline">
+        <Link href="/login" className="text-xs font-semibold text-fern hover:underline">
           Back to Sign In →
         </Link>
       </div>
 
-      <article className="bento-card rounded-3xl p-8 space-y-5 text-sm text-[#57536E] leading-relaxed">
-        <h1 className="font-display text-2xl font-bold text-[#1E1B2E]">Terms of Service</h1>
-        <p className="text-xs text-[#7E7994]">Last updated: November 2026</p>
+      <article className="bento-card rounded-3xl p-8 space-y-5 text-sm text-ink-2 leading-relaxed">
+        <h1 className="font-display text-2xl font-bold text-ink">Terms of Service</h1>
+        <p className="text-xs text-muted">Last updated: November 2026</p>
 
         <section className="space-y-2">
-          <h2 className="font-display text-base font-semibold text-[#1E1B2E]">1. Copilot Responsibility</h2>
+          <h2 className="font-display text-base font-semibold text-ink">1. Copilot Responsibility</h2>
           <p>
             JobBuddy is an AI-assisted copilot. You are responsible for reviewing all generated form
             answers, solving verification challenges, and confirming final job application submissions.
@@ -26,7 +26,7 @@ export default function TermsPage() {
         </section>
 
         <section className="space-y-2">
-          <h2 className="font-display text-base font-semibold text-[#1E1B2E]">2. Account &amp; Third-Party Credentials</h2>
+          <h2 className="font-display text-base font-semibold text-ink">2. Account &amp; Third-Party Credentials</h2>
           <p>
             Keep your account credentials secure and do not share a single browser profile across
             different JobBuddy accounts when using third-party job boards. You are responsible for
@@ -35,7 +35,7 @@ export default function TermsPage() {
         </section>
 
         <section className="space-y-2">
-          <h2 className="font-display text-base font-semibold text-[#1E1B2E]">3. Service Availability</h2>
+          <h2 className="font-display text-base font-semibold text-ink">3. Service Availability</h2>
           <p>
             JobBuddy is provided &ldquo;as is&rdquo; without warranties of uninterrupted availability or
             guaranteed job placement outcomes.

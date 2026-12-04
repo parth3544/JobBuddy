@@ -74,22 +74,22 @@ export default function ChatPage() {
   return (
     <div className="flex flex-col h-[calc(100dvh-7.5rem)] max-w-4xl mx-auto">
       {/* Agent Header */}
-      <div className="bento-card rounded-2xl px-5 py-3.5 mb-4 flex items-center justify-between gap-4">
+      <div className="bento-card rounded-panel px-5 py-3.5 mb-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#EEF2FF] text-[#4F46E5] font-display font-bold text-xs">
+          <span className="inline-flex h-9 w-9 items-center justify-center rounded-control bg-fern-soft text-fern font-display font-bold text-xs">
             AI
           </span>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="font-display text-base font-bold text-[#1E1B2E]">
+              <h1 className="font-display text-base font-bold text-ink">
                 Profile Copilot
               </h1>
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[11px] font-semibold text-[#059669]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse" />
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-fern-soft text-[11px] font-semibold text-fern">
+                <span className="h-1.5 w-1.5 rounded-full bg-fern animate-pulse" />
                 Ready
               </span>
             </div>
-            <p className="text-xs text-[#57536E]">
+            <p className="text-xs text-ink-2">
               Ask about your experience or teach me new facts for your applications.
             </p>
           </div>
@@ -97,7 +97,7 @@ export default function ChatPage() {
         {messages.length > 1 && (
           <button
             onClick={() => setMessages(messages.slice(0, 1))}
-            className="text-xs font-medium text-[#57536E] hover:text-[#1E1B2E] px-2.5 py-1.5 rounded-xl hover:bg-[#F2ECE1] transition-colors shrink-0"
+            className="text-xs font-medium text-ink-2 hover:text-ink px-2.5 py-1.5 rounded-control hover:bg-surface-2 transition-colors shrink-0"
           >
             New thread
           </button>
@@ -111,7 +111,7 @@ export default function ChatPage() {
             <button
               key={q}
               onClick={() => send(q)}
-              className="text-xs font-medium px-3.5 py-1.5 bg-[#FFFDF9] border border-[#E5DEC9] rounded-full text-[#57536E] hover:border-[#4F46E5] hover:text-[#4F46E5] hover:bg-[#EEF2FF]/50 transition-all shadow-sm"
+              className="text-xs font-medium px-3.5 py-1.5 bg-surface border border-line rounded-full text-ink-2 hover:border-fern hover:text-fern hover:bg-fern-soft/50 transition-all shadow-sm"
             >
               {q}
             </button>
@@ -128,10 +128,10 @@ export default function ChatPage() {
           >
             {msg.role === "assistant" && (
               <span
-                className={`mt-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-[11px] font-bold ${
+                className={`mt-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-[11px] font-bold ${
                   msg.isError
                     ? "bg-rose-100 text-rose-700"
-                    : "bg-[#EEF2FF] text-[#4F46E5]"
+                    : "bg-fern-soft text-fern"
                 }`}
               >
                 {msg.isError ? "!" : "JB"}
@@ -139,20 +139,20 @@ export default function ChatPage() {
             )}
 
             <div
-              className={`max-w-[90%] sm:max-w-[78%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+              className={`max-w-[90%] sm:max-w-[78%] rounded-panel px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
                 msg.role === "user"
-                  ? "bg-[#4F46E5] text-white rounded-br-sm shadow-sm"
+                  ? "bg-fern text-white rounded-br-sm shadow-sm"
                   : msg.isError
                   ? "bg-rose-50 border border-rose-200 text-rose-900 rounded-bl-sm"
-                  : "bento-card text-[#1E1B2E] rounded-bl-sm"
+                  : "bento-card text-ink rounded-bl-sm"
               }`}
             >
               {msg.text}
 
               {/* Embedded Tool Execution Card for Auto-Saved Q&A */}
               {msg.savedQA ? (
-                <div className="mt-3 pt-2.5 border-t border-[#E5DEC9] flex items-center justify-between gap-3">
-                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#ECFDF5] border border-emerald-200 text-xs font-medium text-[#059669]">
+                <div className="mt-3 pt-2.5 border-t border-line flex items-center justify-between gap-3">
+                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-fern-soft border border-emerald-200 text-xs font-medium text-fern">
                     <span>✓</span>
                     <span>
                       Memory tool: saved {msg.savedQA} new Q&amp;A pair
@@ -179,16 +179,16 @@ export default function ChatPage() {
 
         {loading && (
           <div className="flex gap-2.5 justify-start">
-            <span className="mt-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[#EEF2FF] text-[#4F46E5] text-[11px] font-bold">
+            <span className="mt-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control bg-fern-soft text-fern text-[11px] font-bold">
               JB
             </span>
-            <div className="bento-card rounded-2xl rounded-bl-sm px-4 py-3 flex items-center gap-3">
+            <div className="bento-card rounded-panel rounded-bl-sm px-4 py-3 flex items-center gap-3">
               <span className="flex gap-1">
-                <span className="w-1.5 h-1.5 bg-[#4F46E5] rounded-full animate-bounce [animation-delay:0ms]" />
-                <span className="w-1.5 h-1.5 bg-[#4F46E5] rounded-full animate-bounce [animation-delay:150ms]" />
-                <span className="w-1.5 h-1.5 bg-[#4F46E5] rounded-full animate-bounce [animation-delay:300ms]" />
+                <span className="w-1.5 h-1.5 bg-fern rounded-full animate-bounce [animation-delay:0ms]" />
+                <span className="w-1.5 h-1.5 bg-fern rounded-full animate-bounce [animation-delay:150ms]" />
+                <span className="w-1.5 h-1.5 bg-fern rounded-full animate-bounce [animation-delay:300ms]" />
               </span>
-              <span className="text-xs font-medium text-[#57536E]">
+              <span className="text-xs font-medium text-ink-2">
                 Searching profile &amp; memory…
               </span>
             </div>
@@ -198,7 +198,7 @@ export default function ChatPage() {
       </div>
 
       {/* Floating Composer */}
-      <div className="bento-card rounded-2xl p-2.5 mt-1">
+      <div className="bento-card rounded-panel p-2.5 mt-1">
         <div className="flex items-end gap-2">
           <textarea
             value={input}
@@ -206,17 +206,17 @@ export default function ChatPage() {
             onKeyDown={handleKey}
             placeholder="Ask something or tell me a fact about yourself…"
             rows={1}
-            className="flex-1 bg-transparent border-0 px-3 py-2 text-sm text-[#1E1B2E] resize-none focus:outline-none focus:shadow-none"
+            className="flex-1 bg-transparent border-0 px-3 py-2 text-sm text-ink resize-none focus:outline-none focus:shadow-none"
           />
           <button
             onClick={() => send()}
             disabled={!input.trim() || loading}
-            className="px-4 py-2 bg-[#4F46E5] text-white rounded-xl text-xs font-semibold hover:bg-[#4338CA] disabled:opacity-40 transition-all shrink-0"
+            className="px-4 py-2 bg-fern text-white rounded-control text-xs font-semibold hover:bg-fern-hover disabled:opacity-40 transition-all shrink-0"
           >
             Send ↑
           </button>
         </div>
-        <div className="flex items-center justify-between px-3 pt-1 pb-0.5 text-[11px] text-[#7E7994]">
+        <div className="flex items-center justify-between px-3 pt-1 pb-0.5 text-[11px] text-muted">
           <span>Enter to send · Shift+Enter for new line</span>
         </div>
       </div>
