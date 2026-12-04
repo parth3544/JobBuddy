@@ -1210,15 +1210,37 @@ async def _resolve_apply_portal(job_url: str, max_hops: int = 2) -> tuple[str, s
     """
     from playwright.async_api import async_playwright
     from app.services.browser_limits import launch_chromium
-    from app.services.scraper import extract_form_fields
+    from app.services.scraper import extract_form_fields, fetch_page_async
+
+    # Fast-path known ATS application URLs via lightweight HTTP before launching Chromium
+    clean_u = job_url.split("#")[0].rstrip("/")
+    fast_candidates: list[str] = []
+    if "jobs.lever.co/" in clean_u and not clean_u.endswith("/apply"):
+        fast_candidates.append(f"{clean_u}/apply")
+    elif "jobs.ashbyhq.com/" in clean_u and not clean_u.endswith("/application"):
+        fast_candidates.append(f"{clean_u}/application")
+
+    for cand in fast_candidates:
+        try:
+            fast_res = await fetch_page_async(cand)
+            if fast_res.ok and extract_form_fields(fast_res.html):
+                return cand, fast_res.html
+        except Exception:
+            pass
 
     async with async_playwright() as pw:
         browser = await launch_chromium(pw, headless=True, args=["--no-sandbox", "--disable-dev-shm-usage"])
         ctx = await browser.new_context(viewport={"width": 1280, "height": 900})
+        await ctx.route(
+            "**/*",
+            lambda route: route.abort()
+            if route.request.resource_type in ("image", "media", "font")
+            else route.continue_(),
+        )
         page = await ctx.new_page()
         try:
-            await page.goto(job_url, wait_until="domcontentloaded", timeout=30_000)
-            await page.wait_for_timeout(1500)
+            await page.goto(job_url, wait_until="domcontentloaded", timeout=15_000)
+            await page.wait_for_timeout(800)
             html = await page.content()
 
             for _ in range(max_hops):
@@ -1244,8 +1266,8 @@ async def _resolve_apply_portal(job_url: str, max_hops: int = 2) -> tuple[str, s
                     }"""
                 )
                 if next_href and next_href != page.url:
-                    await page.goto(next_href, wait_until="domcontentloaded", timeout=30_000)
-                    await page.wait_for_timeout(1500)
+                    await page.goto(next_href, wait_until="domcontentloaded", timeout=15_000)
+                    await page.wait_for_timeout(800)
                     html = await page.content()
                     continue
 
@@ -1555,6 +1577,8 @@ def _recent_applied_companies(db, user_id, days: int) -> set[str]:
     bind=True,
     max_retries=1,
     default_retry_delay=60,
+    soft_time_limit=120,
+    time_limit=150,
 )
 def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str = "manual") -> dict:
     """
@@ -1741,7 +1765,10 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
         if not fields:
             _log_step("[3/6] Checking external ATS portal for form fields")
             try:
-                target_url, resolved_html = await _resolve_apply_portal(job_url)
+                target_url, resolved_html = await asyncio.wait_for(
+                    _resolve_apply_portal(job_url),
+                    timeout=35.0,
+                )
                 fields = extract_form_fields(resolved_html)
             except Exception:
                 fields = []
