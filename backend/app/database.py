@@ -4,8 +4,11 @@ from sqlalchemy.orm import DeclarativeBase
 from app.config import settings
 
 _connect_args = (
-    {"statement_cache_size": 0}
-    if "pooler.supabase.com" in settings.database_url and ":6543" in settings.database_url
+    {
+        "statement_cache_size": 0,
+        "prepared_statement_cache_size": 0,
+    }
+    if ":6543" in settings.database_url
     else {}
 )
 
