@@ -860,12 +860,14 @@ async def select_best_resume_for_apply(
     job_title: str = "",
     company_name: str = "",
     job_description: str = "",
+    overleaf_tex: str | None = None,
+    profile_meta: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """
     Smart resume decision for Auto-Apply:
     1. If multiple SavedResumes exist and mode='auto_select', rank them against the JD.
-    2. Unless mode='fixed', tailor the chosen resume (honestly) and use it when it
-       scores higher.
+    2. Unless mode='fixed', tailor the chosen Overleaf/text resume (anti-AI-slop, high ATS)
+       and keep it when its ATS score >= base.
     """
     best_text, best_label, strategy = pick_source_resume(
         saved_resumes=saved_resumes,
@@ -875,32 +877,48 @@ async def select_best_resume_for_apply(
         job_description=job_description,
     )
 
-    if not best_text:
-        return {"resume_text": "", "label": "None", "strategy": "empty", "score": 0}
+    if not best_text and not (overleaf_tex or "").strip():
+        return {"resume_text": "", "tailored_tex": "", "label": "None", "strategy": "empty", "score": 0, "before_score": 0, "after_score": 0}
 
     if resume_mode == "fixed":
         ats = score_resume(best_text, f"{job_title}\n{job_description}")
-        return {"resume_text": best_text, "label": best_label, "strategy": "fixed", "score": ats.overall_score}
+        return {
+            "resume_text": best_text,
+            "tailored_tex": overleaf_tex or "",
+            "label": best_label,
+            "strategy": "fixed",
+            "score": ats.overall_score,
+            "before_score": ats.overall_score,
+            "after_score": ats.overall_score,
+        }
 
     tailored = await tailor_resume_for_job(
         best_text,
         job_title=job_title,
         company_name=company_name,
         job_description=job_description,
+        overleaf_tex=overleaf_tex,
+        profile_meta=profile_meta,
     )
-    if tailored["after_score"] > tailored["before_score"]:
+    if tailored["after_score"] >= tailored["before_score"]:
         return {
             "resume_text": tailored["tailored_text"],
+            "tailored_tex": tailored.get("tailored_tex", ""),
             "label": f"{best_label} (Tailored)",
             "strategy": "auto_tailored" if tailored["used_ai"] else "keyword_ordered",
             "score": tailored["after_score"],
+            "before_score": tailored["before_score"],
+            "after_score": tailored["after_score"],
         }
 
     return {
         "resume_text": best_text,
+        "tailored_tex": overleaf_tex or "",
         "label": best_label,
         "strategy": strategy,
         "score": tailored["before_score"],
+        "before_score": tailored["before_score"],
+        "after_score": tailored["before_score"],
     }
 
 

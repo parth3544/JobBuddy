@@ -346,7 +346,7 @@ export function AvailableJobsPanel() {
     setWorking(true);
     setApplyNotice(null);
     try {
-      const selectedJobs = jobs.filter((j) => selected.has(j.id));
+      const selectedJobs = jobs.filter((j) => selected.has(j.id) && j.status !== "applying");
       const cloudIds = selectedJobs.filter((j) => j.apply_mode !== "copilot").map((j) => j.id);
       const copilotCount = selectedJobs.length - cloudIds.length;
       if (cloudIds.length === 0) {
@@ -917,6 +917,15 @@ export function AvailableJobsPanel() {
                   >
                     See application
                   </Link>
+                ) : job.status === "applying" ? (
+                  <div className="sm:w-full rounded-control border border-indigo-200 bg-indigo-50 px-3 py-2 text-center">
+                    <span className="text-xs font-semibold text-indigo-700 block">In progress</span>
+                    {job.error_message && (
+                      <span className="text-[11px] text-indigo-600 block mt-0.5 truncate" title={job.error_message}>
+                        {job.error_message}
+                      </span>
+                    )}
+                  </div>
                 ) : job.status === "paused" || job.status === "failed" ? (
                   <button
                     type="button"

@@ -1679,7 +1679,8 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
             if low:
                 return "held", [], low, [], []
 
-        _log_step("[1/6] Selecting best resume")
+        _log_step("[1/6] Drafting tailored Overleaf resume & checking ATS score")
+        overleaf_tex = ((profile.structured_data or {}).get("overleaf_template") or "") if profile else ""
         chosen = await select_best_resume_for_apply(
             saved_resumes=saved_resumes,
             base_resume_text=base_resume_text,
@@ -1687,6 +1688,18 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
             job_title=job_title or "",
             company_name=company_name or "",
             job_description=job_desc,
+            overleaf_tex=overleaf_tex or None,
+            profile_meta={
+                "full_name": (profile.full_name or "") if profile else "",
+                "email": user_email or "",
+                "phone": (profile.phone or "") if profile else "",
+                "location": (profile.location or "") if profile else "",
+                "linkedin_url": (profile.linkedin_url or "") if profile else "",
+                "github_url": (profile.github_url or "") if profile else "",
+            },
+        )
+        _log_step(
+            f"[1/6] Resume ready ({chosen.get('label', 'Resume')}, ATS: {chosen.get('before_score', 0)}% → {chosen.get('after_score', chosen.get('score', 0))}%)"
         )
         effective_profile = profile
         if profile and chosen.get("resume_text"):
@@ -1808,13 +1821,22 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
         import os
         import tempfile
 
-        _log_step("[5/6] Generating resume PDF & opening form to fill")
+        _log_step("[5/6] Generating Overleaf resume PDF & opening form to fill")
         resume_pdf_path: str | None = None
         resume_txt = (chosen.get("resume_text") or base_resume_text or "").strip()
-        if resume_txt:
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
-                tf.write(_text_to_pdf_bytes(resume_txt))
-                resume_pdf_path = tf.name
+        tailored_tex = (chosen.get("tailored_tex") or "").strip()
+        if resume_txt or tailored_tex:
+            pdf_bytes: bytes | None = None
+            try:
+                from app.services.tex_pdf import compile_tex_or_text_to_pdf
+                pdf_bytes = await compile_tex_or_text_to_pdf(tailored_tex or None, resume_txt or None)
+            except Exception:
+                if resume_txt:
+                    pdf_bytes = _text_to_pdf_bytes(resume_txt)
+            if pdf_bytes:
+                with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                    tf.write(pdf_bytes)
+                    resume_pdf_path = tf.name
 
         try:
             _log_step(f"[6/6] Filling {len(answers)} fields & submitting on {target_url[:60]}")
