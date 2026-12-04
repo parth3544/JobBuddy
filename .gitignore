@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+dist/
+*.egg-info/
+
+# Node
+node_modules/
+.next/
+
+# Extension build
+extension/dist/
+
+# Env files with secrets
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# Databases / caches
+*.db
+*.sqlite
+*.sqlite3
+.pytest_cache/
+coverage/
+tsconfig.tsbuildinfo
+
+# IDEs
+.vscode/
+.idea/
+
+# OS
+.DS_Store

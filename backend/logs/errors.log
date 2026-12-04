@@ -1,0 +1,2 @@
+2026-05-30 23:48:45,251  ERROR     job_applier.errors  [test] Exception: test error
+NoneType: None

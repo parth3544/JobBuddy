@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="jb-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#6D28D9" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="18" fill="url(#jb-bg)" />
+  <!-- Briefcase handle -->
+  <path
+    d="M24 22v-3a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v3"
+    stroke="#FFFFFF"
+    stroke-width="3.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Briefcase body -->
+  <rect
+    x="14"
+    y="22"
+    width="36"
+    height="26"
+    rx="6"
+    fill="#FFFFFF"
+    fill-opacity="0.16"
+    stroke="#FFFFFF"
+    stroke-width="3.2"
+  />
+  <!-- Copilot check / spark -->
+  <path
+    d="M25 35.5l4.5 4.5 9.5-10"
+    stroke="#FDE68A"
+    stroke-width="3.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

@@ -1,0 +1,91 @@
+{
+  "manifest_version": 3,
+  "name": "Job Applier AI",
+  "version": "0.2.0",
+  "description": "AI-powered job application auto-filler. Works on LinkedIn, Greenhouse, Lever, Indeed, and more.",
+
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting",
+    "alarms",
+    "tabs",
+    "debugger",
+    "cookies"
+  ],
+
+  "host_permissions": [
+    "https://www.linkedin.com/*",
+    "https://boards.greenhouse.io/*",
+    "https://apply.greenhouse.io/*",
+    "https://jobs.lever.co/*",
+    "https://*.myworkday.com/*",
+    "https://www.indeed.com/*",
+    "https://indeed.com/*",
+    "https://internshala.com/*",
+    "https://www.internshala.com/*",
+    "https://www.naukri.com/*",
+    "https://naukri.com/*",
+    "https://placement.acciojob.com/*",
+    "https://acciojobs.in/*",
+    "https://jobs.smartrecruiters.com/*",
+    "https://*.smartrecruiters.com/*",
+    "https://*.jobvite.com/*",
+    "https://*.icims.com/*",
+    "https://*.taleo.net/*",
+    "https://docs.google.com/forms/*",
+    "http://localhost:8000/*",
+    "<all_urls>",
+    "file://*/*"
+  ],
+
+  "background": {
+    "service_worker": "src/background/service-worker.ts",
+    "type": "module"
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["https://www.linkedin.com/*"],
+      "js": ["src/content/linkedin.ts"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://internshala.com/*",
+        "https://www.internshala.com/*",
+        "https://www.naukri.com/*",
+        "https://naukri.com/*",
+        "https://www.indeed.com/*",
+        "https://indeed.com/*",
+        "https://in.indeed.com/*",
+        "https://placement.acciojob.com/*",
+        "https://acciojobs.in/*",
+        "https://www.linkedin.com/in/*/recent-activity/*"
+      ],
+      "js": ["src/content/job-discovery.ts"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["<all_urls>", "file://*/*"],
+      "exclude_matches": ["https://www.linkedin.com/*"],
+      "js": ["src/content/generic.ts"],
+      "run_at": "document_idle"
+    }
+  ],
+
+  "action": {
+    "default_popup": "src/popup/index.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(python3 -c ' *)",
+      "Bash(docker compose *)",
+      "Bash(docker-compose logs *)",
+      "Bash(curl -s -X POST http://localhost:8000/auth/login -H 'Content-Type: application/json' -d '{\"email\":\"parthbajaj05@gmail.com\",\"password\":\"password\"}')",
+      "Bash(curl -s -X POST http://localhost:8000/jobs/search -H \"Content-Type: application/json\" -H \"Authorization: Bearer $\\(curl -s -X POST http://localhost:8000/auth/login -H 'Content-Type: application/json' -d '{\"email\":\"parthbajaj05@gmail.com\",\"password\":\"password\"}')",
+      "Bash(curl -s http://localhost:8000/openapi.json)",
+      "Bash(python3 -c \"import sys,json; routes=[r for r in json.load\\(sys.stdin\\)['paths'].keys\\(\\) if 'search' in r.lower\\(\\) or 'scan' in r.lower\\(\\) or 'trigger' in r.lower\\(\\)]; print\\('\\\\n'.join\\(routes\\)\\)\")",
+      "Bash(curl -s -X POST http://localhost:8000/auth/login -H 'Content-Type: application/json' -d '{\"email\":\"parthbajaj05@gmil.com\",\"password\":\"P@rth@123\"}')",
+      "Bash(python3 -c \"import sys,json; d=json.load\\(sys.stdin\\); [print\\(p, list\\(d['paths'][p].keys\\(\\)\\)\\) for p in d['paths'] if 'auth' in p or 'login' in p or 'register' in p]\")",
+      "Bash(curl -s -X POST http://localhost:8000/auth/login -H 'Content-Type: application/json' -d '{\"email\":\"parthbajaj05@gmail.com\",\"password\":\"P@rth@123\"}')",
+      "Bash(curl -s -L -o - -w '\\\\nHTTP_CODE:%{http_code}' -H 'Cookie: acciojob-dps-token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjJlYjExNTIwLTUyOWYtNGRlMi05NDAyLTQ4MjBmNWYyYzE1MiIsImlhdCI6MTc4MDIyODcxNiwiZXhwIjoxODExNzY0NzE2fQ.hTPqmiKseRLZLwHOOOmWf3MCpOz8pxLMn4Ebz-IBb4E' -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjJlYjExNTIwLTUyOWYtNGRlMi05NDAyLTQ4MjBmNWYyYzE1MiIsImlhdCI6MTc4MDIyODcxNiwiZXhwIjoxODExNzY0NzE2fQ.hTPqmiKseRLZLwHOOOmWf3MCpOz8pxLMn4Ebz-IBb4E' -H 'Accept: application/json' -H 'User-Agent: Mozilla/5.0 \\(Windows NT 10.0; Win64; x64\\) AppleWebKit/537.36' 'https://api.acciojob.com/api/jobs/?category=ON_CAMPUS&filter=ALL')",
+      "Bash(curl -s -L -w '\\\\nHTTP:%{http_code}' -H 'Cookie: acciojob-dps-token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjJlYjExNTIwLTUyOWYtNGRlMi05NDAyLTQ4MjBmNWYyYzE1MiIsImlhdCI6MTc4MDIyODcxNiwiZXhwIjoxODExNzY0NzE2fQ.hTPqmiKseRLZLwHOOOmWf3MCpOz8pxLMn4Ebz-IBb4E' -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjJlYjExNTIwLTUyOWYtNGRlMi05NDAyLTQ4MjBmNWYyYzE1MiIsImlhdCI6MTc4MDIyODcxNiwiZXhwIjoxODExNzY0NzE2fQ.hTPqmiKseRLZLwHOOOmWf3MCpOz8pxLMn4Ebz-IBb4E' -H 'Accept: application/json' https://api.acciojob.com/api/user)",
+      "Bash(curl -s -L -w '\\\\nHTTP:%{http_code}' -H 'Accept: application/json' https://api.acciojob.com/api/user)",
+      "Bash(python3 -c \"import ast; ast.parse\\(open\\('app/worker/acciojobs_scraper.py'\\).read\\(\\)\\); print\\('PASS'\\)\")",
+      "Bash(curl -s -H 'acciojob-dps-token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZCI6IjJlYjExNTIwLTUyOWYtNGRlMi05NDAyLTQ4MjBmNWYyYzE1MiIsImlhdCI6MTc4MDIyODcxNiwiZXhwIjoxODExNzY0NzE2fQ.hTPqmiKseRLZLwHOOOmWf3MCpOz8pxLMn4Ebz-IBb4E' -H 'Accept: application/json' -H 'Origin: https://placement.acciojob.com' -H 'Referer: https://placement.acciojob.com/' https://9gqagpugtm.ap-south-1.awsapprunner.com/v2/job-drive/job-drives?page=1)",
+      "Bash(python3 -c \"import ast; ast.parse\\(open\\('app/worker/google_jobs_scraper.py'\\).read\\(\\)\\); print\\('PASS'\\)\")",
+      "Bash(python3 -c \"import ast; ast.parse\\(open\\('app/api/routes/jobs.py'\\).read\\(\\)\\); print\\('PASS'\\)\")",
+      "Bash(awk 'NR>=50 && NR<=120 || \\($0 ~ /1[0-2][0-9][0-9]:/\\)')",
+      "Bash(grep -v \"^api-1  | $\")",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\" http://localhost:8000/health)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\" http://localhost:8000/)",
+      "Bash(curl -s http://localhost:8000/)",
+      "Bash(npm run *)",
+      "Bash(docker network *)",
+      "Bash(echo \"EXIT:$?\")",
+      "Bash(grep -v \"^--$\")",
+      "Bash(npx vitest *)",
+      "Bash(sed -n 980,990p src/content/linkedin.ts)",
+      "Bash(sed -n 110,125p src/content/linkedin.ts)",
+      "Bash(cd \"/home/parthbajaj/Desktop/Personal Projects/job-applier/frontend\" && cp src/app/layout.tsx /tmp/layout.bak)",
+      "Bash(curl -s -o /dev/null -w \"frontend /login → %{http_code}\\\\n\" http://localhost:3001/login)",
+      "Bash(curl -s -o /dev/null -w \"frontend /login → %{http_code}\\\\n\" http://localhost:3000/login)",
+      "Bash(curl -s http://localhost:3001/login)",
+      "Bash(grep -oE \"Error:[^<]*|error[^<]{0,120}\")",
+      "Bash(curl -s \"http://localhost:3001/login\" -o /tmp/login.html -w \"%{http_code}\")",
+      "Bash(ps -o args= -p 104099 -p 94150)",
+      "Bash(ps -o ppid= -p 104099 -p 94150)",
+      "Bash(kill 104084 104099)",
+      "Bash(rm -rf .next)",
+      "Bash(nohup npm run dev -- -p 3001)",
+      "Bash(npm install *)"
+    ],
+    "additionalDirectories": [
+      "/tmp"
+    ]
+  }
+}

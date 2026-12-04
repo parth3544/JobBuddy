@@ -1,0 +1,94 @@
+[project]
+name = "job-applier-backend"
+version = "0.1.0"
+description = "AI-powered job application backend"
+requires-python = ">=3.11"
+
+# Core deps — installed in every environment (Phase 1)
+dependencies = [
+    # API
+    "fastapi>=0.111.0",
+    "uvicorn[standard]>=0.30.0",
+    "python-multipart>=0.0.9",
+
+    # Database
+    "sqlalchemy>=2.0.0",
+    "alembic>=1.13.0",
+    "asyncpg>=0.29.0",
+    "psycopg2-binary>=2.9.9",
+
+    # Task queue
+    "celery>=5.4.0",
+    "redis>=5.0.0",
+
+    # Auth + security
+    "python-jose[cryptography]>=3.3.0",
+    "bcrypt>=4.0.0",           # direct bcrypt (no passlib wrapper)
+    "cryptography>=42.0.0",
+
+    # Utilities
+    "pydantic[email]>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.0",
+    "slowapi>=0.1.9",
+]
+
+[project.optional-dependencies]
+# AI deps (Phase 2+). No PyTorch — uses API-based embeddings (Gemini free tier).
+ai = [
+    # LangChain core + provider integrations
+    "langchain>=0.2.0",
+    "langchain-openai>=0.1.0",
+    "langchain-anthropic>=0.1.0",
+    "langchain-google-genai>=2.1.0",  # 2.1+ uses google-genai SDK (v1 API, not deprecated v1beta)
+    "google-genai>=1.0.0",            # New Google GenAI SDK (replaces google-generativeai)
+    "langchain-community>=0.2.0",
+    "langchain-chroma>=0.1.0,<0.2.0",
+
+    # Vector store (HTTP client mode — talks to chromadb Docker service)
+    # ChromaDB skipped 0.5.x; pin to stable 0.4.x line
+    "chromadb>=0.4.0,<0.5.0",
+
+    # PDF parsing — pypdf is pure Python, no native deps
+    "pypdf>=4.0.0",
+
+    # HTML parsing for job search scraper and ATS page analysis
+    "beautifulsoup4>=4.12.0",
+    "lxml>=5.0.0",           # fast BeautifulSoup parser
+    "brotli>=1.1.0",         # decode br responses — scrapers advertise it in Accept-Encoding
+
+    # Headless browser for JavaScript-rendered career pages and ATS sites
+    "playwright>=1.44.0",
+
+    # MCP server
+    "fastmcp>=0.4.0",
+
+    # LLM SDKs
+    "anthropic>=0.28.0",
+    "openai>=1.30.0",
+    # google-generativeai is deprecated — replaced by google-genai above
+]
+
+# Optional: local embeddings without an API key (pulls in PyTorch ~2GB)
+local-ai = [
+    "sentence-transformers>=3.0.0",
+    "unstructured[pdf]>=0.14.0",
+]
+
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "httpx>=0.27.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Tell Hatchling that the Python package lives in the app/ directory
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

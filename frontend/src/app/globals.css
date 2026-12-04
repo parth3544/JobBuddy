@@ -1,0 +1,147 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ════════════════════════════════════════════════════════════════════════════
+   JobBuddy Design System — "Warm Oat & Electric Indigo"
+   60% Warm Oat Canvas (#FAF7F2) · 30% Warm Ivory Surfaces (#FFFDF9) ·
+   10% Electric Indigo (#4F46E5) + Matcha Mint (#10B981) accents.
+   ════════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  --bg:           #FAF7F2;
+  --bg-subtle:    #F2ECE1;
+  --surface:      #FFFDF9;
+  --surface-2:    #F6F1E8;
+  --border:       #E5DEC9;
+  --border-2:     #D4CBB3;
+  --text:         #1E1B2E;
+  --text-dim:     #57536E;
+  --muted:        #7E7994;
+  --primary:      #4F46E5;
+  --primary-hover:#4338CA;
+  --primary-soft: #EEF2FF;
+  --accent:       #10B981;
+  --accent-soft:  #ECFDF5;
+}
+
+html {
+  color-scheme: light;
+  scroll-behavior: smooth;
+}
+
+body {
+  background:
+    radial-gradient(80% 50% at 90% -5%, rgba(79, 70, 229, 0.08) 0%, transparent 55%),
+    radial-gradient(70% 50% at 5% 105%, rgba(16, 185, 129, 0.08) 0%, transparent 55%),
+    var(--bg);
+  background-attachment: fixed;
+  color: var(--text);
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display), var(--font-sans), ui-sans-serif, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+code, pre, .font-mono {
+  font-family: var(--font-mono), ui-monospace, monospace;
+}
+
+/* Scrollbar + selection */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(30, 27, 46, 0.16);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(30, 27, 46, 0.28); }
+::selection { background: rgba(79, 70, 229, 0.18); color: var(--text); }
+
+/* ── Bento cards + reusable effects ───────────────────────────────────────── */
+
+@layer components {
+  .glass {
+    background: rgba(255, 253, 249, 0.85);
+    border: 1px solid var(--border);
+    backdrop-filter: blur(14px);
+  }
+  .bento-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: 0 2px 12px rgba(30, 27, 46, 0.04);
+  }
+  .glow-text {
+    background: linear-gradient(120deg, #1E1B2E 0%, #4F46E5 55%, #059669 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+}
+
+/* ── Semantic remap for existing utility classes ──────────────────────────── */
+
+@layer utilities {
+  /* Surfaces */
+  .bg-white {
+    background-color: var(--surface) !important;
+  }
+  .bg-gray-50  { background-color: var(--bg-subtle) !important; }
+  .bg-gray-100 { background-color: var(--surface-2) !important; }
+  .hover\:bg-gray-50:hover  { background-color: var(--surface-2) !important; }
+  .hover\:bg-gray-100:hover { background-color: #EBE4D6 !important; }
+
+  /* Text */
+  .text-gray-900 { color: var(--text) !important; }
+  .text-gray-800 { color: var(--text) !important; }
+  .text-gray-700 { color: #36324A !important; }
+  .text-gray-600 { color: var(--text-dim) !important; }
+  .text-gray-500 { color: var(--muted) !important; }
+  .text-gray-400 { color: #8F8AA3 !important; }
+  .hover\:text-gray-900:hover { color: var(--text) !important; }
+  .hover\:text-gray-700:hover { color: #36324A !important; }
+
+  /* Borders / dividers */
+  .border-gray-100 { border-color: #EDE7DA !important; }
+  .border-gray-200 { border-color: var(--border) !important; }
+  .border-gray-300 { border-color: var(--border-2) !important; }
+  .divide-gray-200 > :not([hidden]) ~ :not([hidden]) { border-color: var(--border) !important; }
+  .divide-gray-100 > :not([hidden]) ~ :not([hidden]) { border-color: #EDE7DA !important; }
+
+  /* Brand blues → Electric Indigo */
+  .text-blue-600 { color: var(--primary) !important; }
+  .text-blue-700 { color: var(--primary-hover) !important; }
+  .text-blue-800 { color: #3730A3 !important; }
+  .hover\:text-blue-800:hover { color: #3730A3 !important; }
+  .bg-blue-600 {
+    background-color: var(--primary) !important;
+  }
+  .bg-blue-700, .hover\:bg-blue-700:hover {
+    background-color: var(--primary-hover) !important;
+  }
+  .bg-blue-50 { background-color: var(--primary-soft) !important; }
+  .bg-blue-100 { background-color: #E0E7FF !important; }
+  .border-blue-200 { border-color: #C7D2FE !important; }
+  .text-blue-500 { color: var(--primary) !important; }
+
+  /* Soft elevation shadows */
+  .shadow, .shadow-sm, .shadow-md, .shadow-lg {
+    box-shadow: 0 4px 20px rgba(30, 27, 46, 0.06) !important;
+  }
+}
+
+/* ── Native form controls ─────────────────────────────────────────────────── */
+
+input, select, textarea {
+  background-color: var(--surface);
+  color: var(--text);
+}
+input::placeholder, textarea::placeholder { color: var(--muted); }
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
+}
+select option { background-color: var(--surface); color: var(--text); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }

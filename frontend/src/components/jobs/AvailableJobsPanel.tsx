@@ -1,0 +1,1165 @@
+"use client";
+import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
+import { api, JobSearchConfig, QueuedJobItem, QueueStats, BlockedFieldsResponse, SearchStatus } from "@/lib/api";
+import { Toggle } from "@/components/Toggle";
+import { StatusBadge, STATUS_COLORS } from "@/components/StatusBadge";
+import { ViewedFilter } from "@/components/ViewedFilter";
+import { TagInput, UrlListInput, Button, AlertMessage } from "@/components/ui";
+import { formatDate, toUtcMs, detectLevel, LEVEL_LABELS, LEVEL_COLORS, SOURCE_LABELS, VERDICT_STYLE, VERDICT_LABEL } from "@/lib/utils";
+import { filterAvailableJobs, sortAvailableJobs, primaryCity, wordMatchScore, toggleInList, SortMode, ViewedFilterMode } from "@/lib/jobFilters";
+import { useViewedJobs } from "@/hooks/useViewedJobs";
+import { MatchButton } from "@/components/jobs/MatchButton";
+
+// ─── Available Jobs panel ─────────────────────────────────────────────────────
+
+export function AvailableJobsPanel() {
+  const [jobs, setJobs]           = useState<QueuedJobItem[]>([]);
+  const [loading, setLoading]     = useState(true);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [levelFilter, setLevelFilter]   = useState("__config__");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [locationFilter, setLocationFilter] = useState("");
+  const [verdictFilter, setVerdictFilter] = useState("");
+  const [viewedFilter, setViewedFilter]   = useState<"all" | "new" | "seen">("all");
+  const [sortBy, setSortBy]       = useState<"newest" | "salary" | "score">("newest");
+  const [analyzeWorking, setAnalyzeWorking] = useState(false);
+  const [selected, setSelected]   = useState<Set<string>>(new Set());
+  const [working, setWorking]     = useState(false);
+  const [clearing, setClearing]   = useState(false);
+  const [clearConfirm, setClearConfirm] = useState(false);
+  const [cfg, setCfg]             = useState<JobSearchConfig | null>(null);
+  const [searchStatus, setSearchStatus] = useState<SearchStatus | null>(null);
+  const [showFilters, setShowFilters] = useState(false);
+  const [page, setPage]           = useState(1);
+  const [pageSize, setPageSize]   = useState(20);
+  const [applyingIds, setApplyingIds] = useState<Set<string>>(new Set());
+  const [statusFilter, setStatusFilter] = useState<string>("queued");
+  const [scanningAll, setScanningAll] = useState(false);
+  const [applyNotice, setApplyNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [draftModal, setDraftModal] = useState<{
+    jobTitle: string;
+    companyName: string;
+    toEmail: string;
+    subject: string;
+    body: string;
+    generating: boolean;
+    saving: boolean;
+    error: string | null;
+    savedMsg: string | null;
+  } | null>(null);
+  const [tailorModal, setTailorModal] = useState<{
+    jobId: string;
+    jobTitle: string;
+    companyName: string;
+    selectedSource: string;
+    beforeScore: number;
+    afterScore: number;
+    tailoredText: string;
+    tailoredTex: string;
+    usedOverleafTemplate: boolean;
+    activeTab: "pdf" | "text" | "tex";
+    pdfPreviewUrl: string | null;
+    loadingPdfPreview: boolean;
+    usedAi: boolean;
+    loading: boolean;
+    saving: boolean;
+    downloadingPdf: boolean;
+    savedMsg: string | null;
+    error: string | null;
+  } | null>(null);
+  const { viewedIds, markViewed } = useViewedJobs();
+
+  const load = useCallback(() => {
+    setLoading(true);
+    Promise.all([
+      api.jobs.getQueue(statusFilter || undefined, 500, statusFilter === "queued"),
+      api.jobs.getConfig().catch(() => null),
+      api.jobs.getSearchStatus().catch(() => null),
+    ])
+      .then(([q, config, status]) => {
+        setJobs(q);
+        if (config) setCfg(config);
+        if (status) setSearchStatus(status);
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [statusFilter]);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function handleScanAll() {
+    setScanningAll(true);
+    setApplyNotice(null);
+    try {
+      const results = await Promise.allSettled([
+        api.jobs.trigger(),
+        api.jobs.scanCareers(),
+        api.jobs.scanPosts(),
+      ]);
+      const okCount = results.filter((r) => r.status === "fulfilled").length;
+      if (okCount === 0) {
+        const firstErr = results[0].status === "rejected" ? results[0].reason : null;
+        setApplyNotice({
+          type: "err",
+          text: firstErr instanceof Error ? firstErr.message : "Could not start scan — check Search Settings.",
+        });
+        return;
+      }
+      setApplyNotice({
+        type: "ok",
+        text: "Full scan started across job boards, career pages, and posts. New matches will appear automatically.",
+      });
+      api.jobs.getSearchStatus().then(setSearchStatus).catch(() => {});
+      setTimeout(() => { load(); }, 6000);
+      setTimeout(() => { load(); }, 18000);
+    } catch (err) {
+      setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Scan failed." });
+    } finally {
+      setScanningAll(false);
+    }
+  }
+
+  const isSearchingOrEnriching = Boolean(
+    searchStatus && (searchStatus.searching || searchStatus.pending_enrichment > 0)
+  );
+
+  useEffect(() => {
+    if (!isSearchingOrEnriching) return;
+    const timer = setInterval(() => {
+      api.jobs.getSearchStatus()
+        .then((status) => {
+          setSearchStatus(status);
+          if (!status.searching && status.pending_enrichment === 0) {
+            api.jobs.getQueue(statusFilter || undefined, 500, statusFilter === "queued").then(setJobs).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [isSearchingOrEnriching]);
+
+  const configLevels   = cfg?.experience_levels ?? [];
+  const configJobTypes = cfg?.job_types ?? [];
+  const configKeywords = cfg?.keywords ?? [];
+
+  const sources = Array.from(new Set(jobs.map((j) => j.source ?? ""))).filter(Boolean);
+  const allDetectedLevels = Array.from(new Set(jobs.map((j) => detectLevel(j.job_title, j.experience_years))));
+
+  const locationOptions = Array.from(
+    new Set(jobs.map((j) => primaryCity(j.location)).filter(Boolean))
+  ).sort();
+
+  const visible = filterAvailableJobs(
+    jobs,
+    {
+      searchQuery,
+      sourceFilter,
+      levelFilter,
+      locationFilter,
+      verdictFilter,
+      viewedFilter,
+      configLevels,
+      configJobTypes,
+    },
+    viewedIds,
+  );
+
+  const sorted = sortAvailableJobs(visible, sortBy, configKeywords);
+  const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const paginated = sorted.slice(startIdx, startIdx + pageSize);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, levelFilter, sourceFilter, locationFilter, verdictFilter, viewedFilter, sortBy, pageSize]);
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  function toggleSelect(id: string) {
+    setSelected((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  }
+
+  async function deleteSelected() {
+    setWorking(true);
+    try {
+      await api.jobs.bulkDeleteJobs(Array.from(selected));
+      setJobs((prev) => prev.filter((j) => !selected.has(j.id)));
+      setSelected(new Set());
+    } catch { /* ignore */ }
+    setWorking(false);
+  }
+
+  async function clearAll() {
+    setClearing(true);
+    try {
+      await api.jobs.clearAllQueue();
+      setJobs([]);
+      setSelected(new Set());
+    } catch { /* ignore */ }
+    setClearing(false);
+    setClearConfirm(false);
+  }
+
+  async function analyzeAll() {
+    const unscored = visible.filter((j) => !j.match_score);
+    if (!unscored.length) return;
+    setAnalyzeWorking(true);
+    for (const job of unscored) {
+      try {
+        const r = await api.jobs.analyzeMatch(job.id);
+        setJobs((prev) => prev.map((j) =>
+          j.id === job.id ? { ...j, match_score: r.score, match_reason: r.reason, match_verdict: r.verdict } : j
+        ));
+      } catch { /* continue on error */ }
+    }
+    setAnalyzeWorking(false);
+  }
+
+  const allVisibleSelected = paginated.length > 0 && paginated.every((j) => selected.has(j.id));
+
+  function toggleAll() {
+    if (allVisibleSelected) setSelected((p) => { const n = new Set(p); paginated.forEach((j) => n.delete(j.id)); return n; });
+    else setSelected((p) => { const n = new Set(p); paginated.forEach((j) => n.add(j.id)); return n; });
+  }
+
+  async function autoApplyOne(jobId: string) {
+    setApplyingIds((prev) => new Set(prev).add(jobId));
+    setApplyNotice(null);
+    try {
+      await api.jobs.autoApply(jobId);
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      setSelected((prev) => { const n = new Set(prev); n.delete(jobId); return n; });
+      setApplyNotice({ type: "ok", text: "Auto-apply started in the cloud! Track progress in the Apply Queue tab (works from mobile too)." });
+    } catch (err) {
+      setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Failed to start auto-apply." });
+    } finally {
+      setApplyingIds((prev) => { const n = new Set(prev); n.delete(jobId); return n; });
+    }
+  }
+
+  function openAndAssist(job: QueuedJobItem) {
+    window.open(job.job_url, "_blank", "noopener,noreferrer");
+    setApplyNotice({
+      type: "ok",
+      text: "Opened in a new tab. If you have the Browser Helper installed, click AI Fill on the form to auto-fill and review.",
+    });
+  }
+
+  async function autoApplySelected() {
+    if (selected.size === 0) return;
+    setWorking(true);
+    setApplyNotice(null);
+    try {
+      const selectedJobs = jobs.filter((j) => selected.has(j.id));
+      const cloudIds = selectedJobs.filter((j) => j.apply_mode !== "copilot").map((j) => j.id);
+      const copilotCount = selectedJobs.length - cloudIds.length;
+      if (cloudIds.length === 0) {
+        setApplyNotice({
+          type: "err",
+          text: "Selected jobs require signing in on the job site — click Open & Assist on each job.",
+        });
+        return;
+      }
+      const res = await api.jobs.autoApplyBulk(cloudIds);
+      const dispatchedSet = new Set(res.ids);
+      setJobs((prev) => prev.filter((j) => !dispatchedSet.has(j.id)));
+      setSelected(new Set());
+      const extra = copilotCount > 0 ? ` (${copilotCount} login-site job(s) skipped — use Open & Assist)` : "";
+      setApplyNotice({ type: "ok", text: `Started background auto-apply for ${res.dispatched} job(s).${extra}` });
+    } catch (err) {
+      setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Bulk auto-apply failed." });
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function openDraftModal(job: QueuedJobItem) {
+    setDraftModal({
+      jobTitle: job.job_title ?? "Role",
+      companyName: job.company_name ?? "",
+      toEmail: "",
+      subject: "",
+      body: "",
+      generating: true,
+      saving: false,
+      error: null,
+      savedMsg: null,
+    });
+    try {
+      const res = await api.gmail.generateDraft({
+        job_id: job.id,
+        job_title: job.job_title ?? "",
+        company_name: job.company_name ?? "",
+        job_description: job.description ?? job.description_snippet ?? "",
+      });
+      setDraftModal((m) =>
+        m ? { ...m, toEmail: res.to_email, subject: res.subject, body: res.body, generating: false } : null
+      );
+    } catch (err) {
+      setDraftModal((m) =>
+        m ? { ...m, generating: false, error: err instanceof Error ? err.message : "Failed to generate draft." } : null
+      );
+    }
+  }
+
+  async function saveDraftToGmail() {
+    if (!draftModal) return;
+    setDraftModal((m) => (m ? { ...m, saving: true, error: null, savedMsg: null } : null));
+    try {
+      const res = await api.gmail.saveDraft({
+        to_email: draftModal.toEmail,
+        subject: draftModal.subject,
+        body: draftModal.body,
+      });
+      setDraftModal((m) => (m ? { ...m, saving: false, savedMsg: res.message } : null));
+    } catch (err) {
+      setDraftModal((m) =>
+        m ? { ...m, saving: false, error: err instanceof Error ? err.message : "Failed to save draft." } : null
+      );
+    }
+  }
+
+  async function openTailorModal(job: QueuedJobItem) {
+    setTailorModal({
+      jobId: job.id,
+      jobTitle: job.job_title ?? "Role",
+      companyName: job.company_name ?? "",
+      selectedSource: "",
+      beforeScore: 0,
+      afterScore: 0,
+      tailoredText: "",
+      tailoredTex: "",
+      usedOverleafTemplate: false,
+      activeTab: "pdf",
+      pdfPreviewUrl: null,
+      loadingPdfPreview: false,
+      usedAi: false,
+      loading: true,
+      saving: false,
+      downloadingPdf: false,
+      savedMsg: null,
+      error: null,
+    });
+    try {
+      const res = await api.jobs.tailorResume(job.id, false);
+      setTailorModal((m) =>
+        m
+          ? {
+              ...m,
+              selectedSource: res.selected_source,
+              beforeScore: res.before_score,
+              afterScore: res.after_score,
+              tailoredText: res.tailored_text,
+              tailoredTex: res.tailored_tex ?? "",
+              usedOverleafTemplate: Boolean(res.used_overleaf_template),
+              activeTab: "pdf",
+              loadingPdfPreview: true,
+              usedAi: res.used_ai,
+              loading: false,
+            }
+          : null
+      );
+      api.jobs
+        .downloadTailoredPdf(job.id, res.tailored_tex ?? "", res.tailored_text)
+        .then((blob) => {
+          const url = URL.createObjectURL(blob);
+          setTailorModal((m) => {
+            if (!m) {
+              URL.revokeObjectURL(url);
+              return null;
+            }
+            if (m.pdfPreviewUrl) URL.revokeObjectURL(m.pdfPreviewUrl);
+            return { ...m, pdfPreviewUrl: url, loadingPdfPreview: false };
+          });
+        })
+        .catch(() => {
+          setTailorModal((m) => (m ? { ...m, loadingPdfPreview: false, activeTab: "text" } : null));
+        });
+    } catch (err) {
+      setTailorModal((m) =>
+        m ? { ...m, loading: false, error: err instanceof Error ? err.message : "Failed to tailor resume." } : null
+      );
+    }
+  }
+
+  function downloadTailoredTex() {
+    if (!tailorModal?.tailoredTex) return;
+    const blob = new Blob([tailorModal.tailoredTex], { type: "application/x-tex;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const slug = `${tailorModal.companyName || "resume"}_${tailorModal.jobTitle || "tailored"}`
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .slice(0, 60);
+    a.href = url;
+    a.download = `${slug}.tex`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function downloadTailoredPdf() {
+    if (!tailorModal) return;
+    setTailorModal((m) => (m ? { ...m, downloadingPdf: true, error: null } : null));
+    try {
+      const blob = await api.jobs.downloadTailoredPdf(
+        tailorModal.jobId,
+        tailorModal.tailoredTex,
+        tailorModal.tailoredText
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const slug = `${tailorModal.companyName || "resume"}_${tailorModal.jobTitle || "tailored"}`
+        .replace(/[^a-zA-Z0-9_-]+/g, "_")
+        .slice(0, 60);
+      a.href = url;
+      a.download = `${slug}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setTailorModal((m) =>
+        m ? { ...m, error: err instanceof Error ? err.message : "Failed to generate PDF." } : null
+      );
+    } finally {
+      setTailorModal((m) => (m ? { ...m, downloadingPdf: false } : null));
+    }
+  }
+
+  async function saveTailoredResume() {
+    if (!tailorModal) return;
+    setTailorModal((m) => (m ? { ...m, saving: true, error: null, savedMsg: null } : null));
+    try {
+      await api.jobs.tailorResume(tailorModal.jobId, true);
+      setTailorModal((m) =>
+        m ? { ...m, saving: false, savedMsg: "Saved to My Resumes! Auto-Apply will pick the best match automatically." } : null
+      );
+    } catch (err) {
+      setTailorModal((m) =>
+        m ? { ...m, saving: false, error: err instanceof Error ? err.message : "Failed to save resume." } : null
+      );
+    }
+  }
+
+  const newCount = jobs.filter((j) => !viewedIds.has(j.id)).length;
+  const activeFilterCount =
+    (levelFilter !== "__config__" && levelFilter !== "" ? 1 : 0) +
+    (sourceFilter ? 1 : 0) +
+    (locationFilter ? 1 : 0) +
+    (verdictFilter ? 1 : 0) +
+    (viewedFilter !== "all" ? 1 : 0) +
+    (sortBy !== "newest" ? 1 : 0);
+
+  return (
+    <div>
+      {/* Live background search status banner */}
+      {isSearchingOrEnriching && searchStatus && (
+        <div className="flex items-center justify-between gap-3 mb-3 px-3.5 py-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-800">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-indigo-600 animate-pulse" />
+            <span>
+              <strong>Background search active</strong>
+              {searchStatus.searching
+                ? ` — scanning ${searchStatus.platforms.length || 1} platform(s)…`
+                : ""}
+              {searchStatus.pending_enrichment > 0
+                ? ` (${searchStatus.pending_enrichment} job${searchStatus.pending_enrichment === 1 ? "" : "s"} enriching & ranking)`
+                : ""}
+            </span>
+          </div>
+          <span className="text-[11px] text-indigo-600 font-medium">Auto-refreshing</span>
+        </div>
+      )}
+
+      {/* Minimal status + Scan bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-3 border-b border-gray-100">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {[
+            { value: "queued", label: "To Apply" },
+            { value: "applying", label: "In Progress" },
+            { value: "done", label: "Applied" },
+            { value: "paused", label: "Paused" },
+            { value: "failed", label: "Failed" },
+            { value: "", label: "All" },
+          ].map(({ value, label }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => setStatusFilter(value)}
+              className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                statusFilter === value
+                  ? "bg-[#4F46E5] text-white"
+                  : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <Button size="sm" onClick={handleScanAll} loading={scanningAll} loadingText="Scanning…">
+          Scan All Jobs
+        </Button>
+      </div>
+
+      {/* Minimal primary search + Filters toggle bar */}
+      <div className="flex items-center gap-2 mb-3">
+        <input
+          type="text"
+          placeholder="Search jobs, companies, skills…"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          className="flex-1 min-w-0 border border-gray-300 rounded-xl px-3.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
+        />
+        <button
+          type="button"
+          onClick={() => setShowFilters((s) => !s)}
+          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+            showFilters || activeFilterCount > 0
+              ? "bg-indigo-50 border-indigo-300 text-[#4F46E5]"
+              : "bg-white border-gray-300 text-gray-700 hover:bg-gray-50"
+          }`}
+        >
+          <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
+          <span className="text-[10px]">{showFilters ? "▲" : "▼"}</span>
+        </button>
+        <button
+          type="button"
+          onClick={load}
+          title="Refresh jobs"
+          className="px-2.5 py-2 text-xs text-gray-500 hover:text-[#4F46E5] border border-gray-300 bg-white rounded-xl"
+        >
+          ↺
+        </button>
+      </div>
+
+      {/* Collapsible filter & utility drawer (progressive disclosure) */}
+      {showFilters && (
+        <div className="mb-4 p-3.5 bg-gray-50/90 border border-gray-200 rounded-xl space-y-3">
+          {cfg && (configLevels.length > 0 || configJobTypes.length > 0 || configKeywords.length > 0) && (
+            <div className="flex items-center gap-2 flex-wrap text-xs text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1.5">
+              <span className="font-medium">Active config:</span>
+              {configKeywords.length > 0 && <span><strong>{configKeywords.slice(0, 3).join(", ")}{configKeywords.length > 3 ? "…" : ""}</strong></span>}
+              {configLevels.length > 0 && <span>· {configLevels.join(", ")}</span>}
+              {configJobTypes.length > 0 && <span>· {configJobTypes.join(", ")}</span>}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            <select value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}
+              className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white">
+              <option value="__config__">
+                {configLevels.length > 0 ? `My levels (${configLevels.join(", ")})` : "All levels"}
+              </option>
+              <option value="">All levels</option>
+              {allDetectedLevels.map((l) => <option key={l} value={l}>{LEVEL_LABELS[l] ?? l}</option>)}
+            </select>
+
+            <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}
+              className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white">
+              <option value="">All sources</option>
+              {sources.map((s) => <option key={s} value={s}>{SOURCE_LABELS[s] ?? s}</option>)}
+            </select>
+
+            <select value={locationFilter} onChange={(e) => setLocationFilter(e.target.value)}
+              className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white">
+              <option value="">All locations</option>
+              {locationOptions.map((l) => <option key={l} value={l}>{l}</option>)}
+            </select>
+
+            <select value={verdictFilter} onChange={(e) => setVerdictFilter(e.target.value)}
+              className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white">
+              <option value="">All AI scores</option>
+              <option value="apply">✓ Apply</option>
+              <option value="maybe">~ Maybe</option>
+              <option value="skip">✗ Skip</option>
+            </select>
+
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white">
+              <option value="newest">Newest first</option>
+              <option value="salary">Highest salary</option>
+              <option value="score">AI Score</option>
+            </select>
+
+            <ViewedFilter value={viewedFilter} onChange={setViewedFilter} newCount={newCount} />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200 text-xs">
+            <span className="text-gray-500">{visible.length} matching of {jobs.length} jobs</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLevelFilter("__config__");
+                  setSourceFilter("");
+                  setLocationFilter("");
+                  setVerdictFilter("");
+                  setViewedFilter("all");
+                  setSortBy("newest");
+                  setSearchQuery("");
+                }}
+                className="text-gray-600 hover:text-gray-900 underline"
+              >
+                Reset
+              </button>
+              <button onClick={analyzeAll} disabled={analyzeWorking || visible.filter((j) => !j.match_score).length === 0}
+                className="text-blue-600 hover:text-blue-800 border border-blue-200 bg-white rounded-lg px-2.5 py-1 disabled:opacity-40 whitespace-nowrap">
+                {analyzeWorking ? "Analyzing…" : `AI Score All (${visible.filter((j) => !j.match_score).length})`}
+              </button>
+              {clearConfirm ? (
+                <span className="flex items-center gap-1.5">
+                  <span className="text-red-700">Delete all?</span>
+                  <button onClick={clearAll} disabled={clearing} className="text-red-600 hover:underline font-medium disabled:opacity-50">{clearing ? "…" : "Yes"}</button>
+                  <button onClick={() => setClearConfirm(false)} className="text-gray-400 hover:underline">No</button>
+                </span>
+              ) : (
+                <button onClick={() => setClearConfirm(true)} disabled={jobs.length === 0}
+                  className="text-red-600 hover:text-red-800 border border-red-200 bg-white rounded-lg px-2.5 py-1 disabled:opacity-40">
+                  Clear All
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk bar */}
+      {applyNotice && (
+        <div className="mb-3">
+          <AlertMessage msg={applyNotice} />
+        </div>
+      )}
+
+      {selected.size > 0 && (
+        <div className="sticky bottom-2 z-20 shadow-md sm:static sm:shadow-none flex flex-wrap items-center gap-2 sm:gap-3 bg-indigo-50 border border-indigo-200 rounded-lg px-4 py-2.5 mb-3">
+          <span className="text-sm font-medium text-indigo-950">{selected.size} selected</span>
+          <button onClick={autoApplySelected} disabled={working}
+            className="px-3 py-1 bg-[#4F46E5] text-white text-xs font-semibold rounded-lg hover:bg-[#4338CA] disabled:opacity-50">
+            {working ? "…" : "Auto-Apply Selected"}
+          </button>
+          <button onClick={deleteSelected} disabled={working}
+            className="px-3 py-1 bg-red-600 text-white text-xs rounded-lg hover:bg-red-700 disabled:opacity-50">
+            {working ? "…" : "Remove selected"}
+          </button>
+          <button onClick={() => setSelected(new Set())} className="ml-auto text-xs text-indigo-700 hover:underline">Deselect all</button>
+        </div>
+      )}
+
+      {loading && <p className="text-gray-400 text-sm py-6">Loading…</p>}
+      {!loading && visible.length === 0 && (
+        <p className="text-gray-400 text-sm py-6">
+          {jobs.length > 0 ? "No jobs match your filters." : "No jobs discovered yet. Trigger a search or scan career pages."}
+        </p>
+      )}
+
+      <div className="divide-y divide-gray-100">
+        {visible.length > 0 && (
+          <>
+            <div className="sm:hidden flex items-center justify-between gap-2 py-2 px-1 text-xs">
+              <label className="inline-flex items-center gap-2 font-medium text-gray-700">
+                <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} className="rounded border-gray-300" />
+                <span>Select all ({paginated.length})</span>
+              </label>
+              <button
+                type="button"
+                disabled={working || paginated.length === 0}
+                onClick={async () => {
+                  const ids = paginated.map((j) => j.id);
+                  if (!ids.length) return;
+                  setWorking(true);
+                  setApplyNotice(null);
+                  try {
+                    const res = await api.jobs.autoApplyBulk(ids);
+                    const dispatchedSet = new Set(res.ids);
+                    setJobs((prev) => prev.filter((j) => !dispatchedSet.has(j.id)));
+                    setSelected(new Set());
+                    setApplyNotice({ type: "ok", text: `Started cloud auto-apply for ${res.dispatched} job(s). Check Apply Queue or Needs Answer.` });
+                  } catch (err) {
+                    setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Apply all failed." });
+                  } finally {
+                    setWorking(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#4F46E5] text-white font-semibold disabled:opacity-50"
+              >
+                {working ? "Starting…" : "Apply All in Autopilot"}
+              </button>
+            </div>
+            <div className="hidden sm:flex items-center gap-3 py-2 px-1 text-xs font-medium text-gray-500 uppercase tracking-wide">
+              <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} className="rounded border-gray-300" />
+              <span className="flex-1">Job / Salary</span>
+              <span className="w-28">Company</span>
+              <span className="w-20">Level</span>
+              <span className="w-36 text-right">Match / Apply</span>
+              <span className="w-6" />
+            </div>
+          </>
+        )}
+        {paginated.map((job) => {
+          const level      = detectLevel(job.job_title, job.experience_years);
+          const isSelected = selected.has(job.id);
+          const isViewed   = viewedIds.has(job.id);
+          const isApplying = applyingIds.has(job.id);
+          const topSkills  = (job.skills ?? []).slice(0, 6);
+
+          return (
+            <div key={job.id}
+              className={`flex flex-wrap sm:flex-nowrap items-start gap-2.5 sm:gap-3 py-3 px-1 rounded hover:bg-gray-50 ${isSelected ? "bg-indigo-50/50" : isViewed ? "opacity-75" : ""}`}>
+              <input type="checkbox" checked={isSelected} onChange={() => toggleSelect(job.id)}
+                className="rounded border-gray-300 flex-shrink-0 mt-1" />
+              <div className="flex-1 min-w-0">
+                <a href={job.job_url} target="_blank" rel="noopener noreferrer"
+                  onClick={() => markViewed(job.id)}
+                  className={`font-medium text-sm hover:text-blue-600 hover:underline truncate block ${isViewed ? "text-gray-400" : "text-gray-900"}`}>
+                  {!isViewed && <span className="inline-block w-2 h-2 bg-blue-500 rounded-full mr-1.5 align-middle"></span>}
+                  {job.job_title ?? "Unknown Title"}
+                </a>
+                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                  {job.location && <span className="text-xs text-gray-400">{job.location}</span>}
+                  {job.salary_text && (
+                    <span className="text-xs font-medium text-green-700 bg-green-50 px-1.5 py-0 rounded">{job.salary_text}</span>
+                  )}
+                  {job.experience_years && (
+                    <span className="text-xs text-blue-600 bg-blue-50 px-1.5 py-0 rounded">{job.experience_years}</span>
+                  )}
+                  {job.job_type && (
+                    <span className="text-xs text-purple-600 bg-purple-50 px-1.5 py-0 rounded capitalize">{job.job_type}</span>
+                  )}
+                  {job.status !== "queued" && <StatusBadge status={job.status} />}
+                </div>
+                {topSkills.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {topSkills.map((skill) => (
+                      <span key={skill} className="text-xs bg-gray-100 text-gray-600 px-1.5 py-0 rounded border border-gray-200">
+                        {skill}
+                      </span>
+                    ))}
+                    {(job.skills?.length ?? 0) > 6 && (
+                      <span className="text-xs text-gray-400">+{(job.skills?.length ?? 0) - 6} more</span>
+                    )}
+                  </div>
+                )}
+                {job.match_reason && (
+                  <p className="text-xs text-gray-500 mt-1 italic leading-snug">{job.match_reason}</p>
+                )}
+              </div>
+              <span className="w-full sm:w-28 text-xs sm:text-sm text-gray-600 truncate flex-shrink-0 pl-6 sm:pl-0">{job.company_name ?? "—"}</span>
+              <span className={`w-auto sm:w-20 inline-flex px-2 py-0.5 rounded text-xs font-medium flex-shrink-0 ml-6 sm:ml-0 ${LEVEL_COLORS[level]}`}>
+                {LEVEL_LABELS[level]}
+              </span>
+              <div className="flex-shrink-0 w-full sm:w-36 flex flex-row sm:flex-col items-center sm:items-end justify-between sm:justify-start gap-1.5 pl-6 sm:pl-0">
+                {job.match_verdict ? (
+                  <span className={`text-xs px-2 py-0.5 rounded border font-medium ${VERDICT_STYLE[job.match_verdict] ?? "bg-gray-100 text-gray-600 border-gray-200"}`}>
+                    {VERDICT_LABEL[job.match_verdict] ?? job.match_verdict} {job.match_score}/5
+                  </span>
+                ) : (
+                  <>
+                    {configKeywords.length > 0 && (() => {
+                      const ws = Math.round(wordMatchScore(job.job_title, configKeywords) * 100);
+                      return ws > 0 ? <span className="text-xs text-gray-400">~{ws}% keyword</span> : null;
+                    })()}
+                    <MatchButton jobId={job.id} onResult={(result) => {
+                      setJobs((prev) => prev.map((j) =>
+                        j.id === job.id
+                          ? { ...j, match_score: result.score, match_reason: result.reason, match_verdict: result.verdict }
+                          : j
+                      ));
+                    }} />
+                  </>
+                )}
+                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                  <button
+                    type="button"
+                    onClick={() => openTailorModal(job)}
+                    className="px-2 py-1 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs font-medium hover:bg-gray-50 whitespace-nowrap"
+                  >
+                    Tailor Resume
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDraftModal(job)}
+                    className="px-2 py-1 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs font-medium hover:bg-gray-50 whitespace-nowrap"
+                  >
+                    Draft Email
+                  </button>
+                  {job.status === "done" ? (
+                    <Link
+                      href="/history"
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100 whitespace-nowrap"
+                    >
+                      View filled →
+                    </Link>
+                  ) : job.status === "paused" || job.status === "failed" ? (
+                    <button
+                      type="button"
+                      onClick={() => api.jobs.retryJob(job.id).then(load).catch(() => {})}
+                      className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold hover:bg-amber-100 whitespace-nowrap"
+                    >
+                      Retry
+                    </button>
+                  ) : job.apply_mode === "copilot" ? (
+                    <button
+                      type="button"
+                      onClick={() => openAndAssist(job)}
+                      className="px-2.5 py-1 rounded-lg bg-[#EEF2FF] text-[#4F46E5] border border-[#C7D2FE] text-xs font-semibold hover:bg-[#E0E7FF] whitespace-nowrap"
+                    >
+                      Open &amp; Assist
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => autoApplyOne(job.id)}
+                      disabled={isApplying}
+                      className="px-2.5 py-1 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-[#4338CA] disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isApplying ? "Starting…" : "Auto-Apply"}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <button onClick={() => api.jobs.deleteJob(job.id).then(() => setJobs((p) => p.filter((j) => j.id !== job.id)))}
+                className="w-6 text-gray-300 hover:text-red-500 text-lg leading-none flex-shrink-0 mt-0.5">✕</button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Pagination controls */}
+      {sorted.length > 0 && (
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 mt-4 border-t border-gray-100 text-xs text-gray-600">
+          <div className="flex items-center gap-2">
+            <span>
+              Showing <strong>{startIdx + 1}</strong>–<strong>{Math.min(startIdx + pageSize, sorted.length)}</strong> of{" "}
+              <strong>{sorted.length}</strong>
+            </span>
+            <select
+              aria-label="Jobs per page"
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+              className="border border-gray-300 rounded px-2 py-1 text-xs bg-white"
+            >
+              <option value={15}>15 / page</option>
+              <option value={20}>20 / page</option>
+              <option value={50}>50 / page</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={safePage <= 1}
+              className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-40 font-medium"
+            >
+              Previous
+            </button>
+            <span className="px-2 font-medium">
+              Page {safePage} of {totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={safePage >= totalPages}
+              className="px-3 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 disabled:opacity-40 font-medium"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* HR Email Draft Modal */}
+      {draftModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-lg p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display font-semibold text-base text-[#1E1B2E]">
+                  Draft HR Email — {draftModal.jobTitle}
+                </h3>
+                {draftModal.companyName && (
+                  <p className="text-xs text-gray-500">{draftModal.companyName}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDraftModal(null)}
+                className="text-gray-400 hover:text-gray-600 text-lg leading-none"
+              >
+                ✕
+              </button>
+            </div>
+
+            {draftModal.generating ? (
+              <p className="text-sm text-gray-500 py-6 text-center">Generating tailored HR outreach draft…</p>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    HR / Recruiter Email (optional — leave blank to fill in Gmail)
+                  </label>
+                  <input
+                    type="email"
+                    value={draftModal.toEmail}
+                    onChange={(e) => setDraftModal((m) => (m ? { ...m, toEmail: e.target.value } : null))}
+                    placeholder="careers@company.com"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Subject</label>
+                  <input
+                    type="text"
+                    value={draftModal.subject}
+                    onChange={(e) => setDraftModal((m) => (m ? { ...m, subject: e.target.value } : null))}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Body</label>
+                  <textarea
+                    rows={7}
+                    value={draftModal.body}
+                    onChange={(e) => setDraftModal((m) => (m ? { ...m, body: e.target.value } : null))}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
+
+                {draftModal.error && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                    {draftModal.error}
+                  </p>
+                )}
+                {draftModal.savedMsg && (
+                  <p className="text-xs text-green-700 bg-green-50 border border-green-200 rounded-lg p-2.5">
+                    {draftModal.savedMsg}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setDraftModal(null)}
+                    className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveDraftToGmail}
+                    disabled={draftModal.saving || !draftModal.subject.trim() || !draftModal.body.trim()}
+                    className="px-4 py-1.5 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-[#4338CA] disabled:opacity-50"
+                  >
+                    {draftModal.saving ? "Saving…" : "Save to Gmail Drafts"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tailored Resume Modal */}
+      {tailorModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display font-semibold text-base text-[#1E1B2E]">
+                  Job-Specific Resume — {tailorModal.jobTitle}
+                </h3>
+                {tailorModal.companyName && (
+                  <p className="text-xs text-gray-500">{tailorModal.companyName}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setTailorModal(null)}
+                className="text-gray-400 hover:text-gray-600 text-lg leading-none"
+              >
+                ✕
+              </button>
+            </div>
+
+            {tailorModal.loading ? (
+              <p className="text-sm text-gray-500 py-8 text-center">
+                Selecting best base resume &amp; tailoring for this job description…
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-full bg-gray-100 text-gray-700">
+                      Source: <strong>{tailorModal.selectedSource || "Profile Resume"}</strong>
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-semibold">
+                      ATS Match: {tailorModal.beforeScore}% → {tailorModal.afterScore}%
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-medium">
+                      {tailorModal.usedOverleafTemplate ? "Your Overleaf .tex" : "Overleaf Format"}
+                    </span>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-50">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setTailorModal((m) => (m ? { ...m, activeTab: "pdf", loadingPdfPreview: true } : null));
+                        try {
+                          const blob = await api.jobs.downloadTailoredPdf(
+                            tailorModal.jobId,
+                            tailorModal.tailoredTex,
+                            tailorModal.tailoredText
+                          );
+                          const url = URL.createObjectURL(blob);
+                          setTailorModal((m) => {
+                            if (!m) { URL.revokeObjectURL(url); return null; }
+                            if (m.pdfPreviewUrl) URL.revokeObjectURL(m.pdfPreviewUrl);
+                            return { ...m, pdfPreviewUrl: url, loadingPdfPreview: false };
+                          });
+                        } catch (err) {
+                          setTailorModal((m) => (m ? { ...m, loadingPdfPreview: false, error: err instanceof Error ? err.message : "PDF preview failed." } : null));
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium ${
+                        tailorModal.activeTab === "pdf" ? "bg-white shadow-sm text-[#4F46E5]" : "text-gray-600"
+                      }`}
+                    >
+                      PDF Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTailorModal((m) => (m ? { ...m, activeTab: "text" } : null))}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium ${
+                        tailorModal.activeTab === "text" ? "bg-white shadow-sm text-[#4F46E5]" : "text-gray-600"
+                      }`}
+                    >
+                      Plain Text
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTailorModal((m) => (m ? { ...m, activeTab: "tex" } : null))}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium ${
+                        tailorModal.activeTab === "tex" ? "bg-white shadow-sm text-[#4F46E5]" : "text-gray-600"
+                      }`}
+                    >
+                      Overleaf .tex
+                    </button>
+                  </div>
+                </div>
+
+                {tailorModal.activeTab === "pdf" ? (
+                  tailorModal.loadingPdfPreview ? (
+                    <p className="text-xs text-gray-500 py-12 text-center border border-gray-200 rounded-lg bg-gray-50">
+                      Rendering tailored PDF preview…
+                    </p>
+                  ) : tailorModal.pdfPreviewUrl ? (
+                    <div className="border border-gray-200 rounded-lg overflow-hidden bg-gray-50">
+                      <div className="flex items-center justify-between px-3 py-1.5 bg-white border-b border-gray-200 text-xs">
+                        <span className="text-gray-600 font-medium">Tailored Resume PDF</span>
+                        <a
+                          href={tailorModal.pdfPreviewUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[#4F46E5] hover:underline font-medium"
+                        >
+                          Open in New Tab
+                        </a>
+                      </div>
+                      <iframe
+                        src={tailorModal.pdfPreviewUrl}
+                        title="Tailored Resume PDF Preview"
+                        className="w-full h-[380px] bg-white"
+                      />
+                    </div>
+                  ) : (
+                    <p className="text-xs text-gray-500 py-8 text-center border border-gray-200 rounded-lg">
+                      PDF preview unavailable — switch to Plain Text or Overleaf .tex.
+                    </p>
+                  )
+                ) : tailorModal.activeTab === "tex" ? (
+                  <textarea
+                    rows={12}
+                    value={tailorModal.tailoredTex}
+                    onChange={(e) => setTailorModal((m) => (m ? { ...m, tailoredTex: e.target.value } : null))}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs font-mono"
+                  />
+                ) : (
+                  <textarea
+                    rows={12}
+                    value={tailorModal.tailoredText}
+                    onChange={(e) => setTailorModal((m) => (m ? { ...m, tailoredText: e.target.value } : null))}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs font-mono"
+                  />
+                )}
+
+                {tailorModal.error && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                    {tailorModal.error}
+                  </p>
+                )}
+                {tailorModal.savedMsg && (
+                  <p className="text-xs text-green-700 bg-green-50 border border-green-200 rounded-lg p-2.5">
+                    {tailorModal.savedMsg}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={downloadTailoredPdf}
+                      disabled={tailorModal.downloadingPdf || (!tailorModal.tailoredTex.trim() && !tailorModal.tailoredText.trim())}
+                      className="px-3 py-1.5 rounded-lg bg-[#10B981] text-white text-xs font-semibold hover:bg-[#059669] disabled:opacity-50"
+                    >
+                      {tailorModal.downloadingPdf ? "Generating PDF…" : "Download PDF"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={downloadTailoredTex}
+                      disabled={!tailorModal.tailoredTex.trim()}
+                      className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      Download .tex
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTailorModal(null)}
+                      className="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="button"
+                      onClick={saveTailoredResume}
+                      disabled={tailorModal.saving || !tailorModal.tailoredText.trim()}
+                      className="px-3 py-1.5 rounded-lg border border-[#4F46E5] text-[#4F46E5] text-xs font-semibold hover:bg-indigo-50 disabled:opacity-50"
+                    >
+                      {tailorModal.saving ? "Saving…" : "Save to My Resumes"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = tailorModal.jobId;
+                        setTailorModal(null);
+                        autoApplyOne(id);
+                      }}
+                      className="px-4 py-1.5 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-[#4338CA]"
+                    >
+                      Auto-Apply Now
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Post Sources panel ───────────────────────────────────────────────────────
+

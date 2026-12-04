@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Job Applier AI</title>
+    <style>
+      *, *::before, *::after { box-sizing: border-box; }
+
+      :root {
+        --bg:        #0a0e1a;
+        --surface:   rgba(255, 255, 255, 0.04);
+        --border:    rgba(148, 163, 184, 0.16);
+        --text:      #e2e8f0;
+        --muted:     #7c8aa5;
+        --cyan:      #22d3ee;
+        --violet:    #a78bfa;
+        --green:     #34d399;
+        --amber:     #fbbf24;
+        --red:       #f87171;
+        --glow:      0 0 18px rgba(34, 211, 238, 0.25);
+      }
+
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        width: 340px;
+        margin: 0;
+        background:
+          radial-gradient(120% 80% at 100% 0%, rgba(167, 139, 250, 0.12) 0%, transparent 55%),
+          radial-gradient(120% 80% at 0% 100%, rgba(34, 211, 238, 0.10) 0%, transparent 55%),
+          var(--bg);
+        color: var(--text);
+      }
+
+      /* ── Header ── */
+      .header {
+        padding: 14px 16px 12px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        border-bottom: 1px solid var(--border);
+      }
+      .header-logo {
+        width: 30px;
+        height: 30px;
+        background: linear-gradient(135deg, var(--cyan), var(--violet));
+        border-radius: 9px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 15px;
+        box-shadow: var(--glow);
+      }
+      .header-text { flex: 1; }
+      .header-title {
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        background: linear-gradient(90deg, #fff, #a5f3fc);
+        -webkit-background-clip: text;
+        background-clip: text;
+        -webkit-text-fill-color: transparent;
+        line-height: 1.2;
+      }
+      .header-sub { font-size: 10px; color: var(--muted); margin-top: 1px; }
+
+      /* ── Body ── */
+      .body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+
+      /* ── Card (glass) ── */
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 14px;
+        backdrop-filter: blur(8px);
+      }
+      .card-label {
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        margin-bottom: 8px;
+      }
+
+      /* ── Login ── */
+      input[type=email], input[type=password] {
+        width: 100%;
+        padding: 9px 11px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        margin-bottom: 8px;
+        font-size: 13px;
+        outline: none;
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.04);
+        transition: border-color 0.15s, box-shadow 0.15s;
+      }
+      input::placeholder { color: var(--muted); }
+      input:focus {
+        border-color: var(--cyan);
+        box-shadow: 0 0 0 2.5px rgba(34, 211, 238, 0.18);
+      }
+
+      /* ── Buttons ── */
+      .btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        padding: 9px 12px;
+        border: none;
+        border-radius: 9px;
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 600;
+        transition: opacity 0.15s, transform 0.1s, box-shadow 0.2s;
+        text-align: center;
+      }
+      .btn:active { transform: scale(0.98); }
+      .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+      .btn-primary {
+        background: linear-gradient(90deg, #0891b2, #7c3aed);
+        color: #fff;
+      }
+      .btn-primary:hover:not(:disabled) { box-shadow: var(--glow); }
+      .btn-secondary {
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text);
+        border: 1px solid var(--border);
+      }
+      .btn-secondary:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); }
+      .btn-danger {
+        background: rgba(248, 113, 113, 0.08);
+        color: var(--red);
+        border: 1px solid rgba(248, 113, 113, 0.25);
+      }
+      .btn-danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.16); }
+      .btn-row { display: flex; gap: 8px; }
+      .btn-row .btn { flex: 1; }
+      .btn-mini {
+        width: auto;
+        padding: 4px 10px;
+        font-size: 11px;
+        border-radius: 7px;
+      }
+
+      /* ── Toggle switch ── */
+      .toggle-row { display: flex; align-items: center; justify-content: space-between; }
+      .toggle-info { flex: 1; min-width: 0; }
+      .toggle-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .toggle-sub {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 2px;
+        line-height: 1.4;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .toggle-switch { position: relative; width: 42px; height: 24px; flex-shrink: 0; }
+      .toggle-switch input { opacity: 0; width: 0; height: 0; }
+      .toggle-slider {
+        position: absolute;
+        inset: 0;
+        background: rgba(148, 163, 184, 0.25);
+        border-radius: 24px;
+        cursor: pointer;
+        transition: background 0.2s, box-shadow 0.2s;
+      }
+      .toggle-slider::before {
+        content: "";
+        position: absolute;
+        width: 18px;
+        height: 18px;
+        left: 3px;
+        bottom: 3px;
+        background: #fff;
+        border-radius: 50%;
+        transition: transform 0.2s;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+      }
+      input:checked + .toggle-slider {
+        background: linear-gradient(90deg, #0891b2, #7c3aed);
+        box-shadow: var(--glow);
+      }
+      input:checked + .toggle-slider::before { transform: translateX(18px); }
+
+      /* ── Status dot ── */
+      .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+      .dot-green { background: var(--green); box-shadow: 0 0 8px rgba(52, 211, 153, 0.8); }
+      .dot-gray  { background: var(--muted); }
+      .dot-pulse { animation: pulse 1.5s infinite; }
+      @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.35} }
+
+      /* ── Current job box ── */
+      .current-job {
+        margin-top: 10px;
+        padding: 9px 11px;
+        background: rgba(34, 211, 238, 0.06);
+        border: 1px solid rgba(34, 211, 238, 0.25);
+        border-radius: 9px;
+        font-size: 12px;
+        line-height: 1.4;
+      }
+      .current-job strong {
+        display: block;
+        font-weight: 600;
+        color: #a5f3fc;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .current-job span { color: var(--muted); font-size: 11px; }
+      .current-job-actions { display: flex; gap: 6px; margin-top: 8px; }
+
+      /* ── Stats grid ── */
+      .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+      .stat {
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        padding: 8px 6px 7px;
+        text-align: center;
+      }
+      .stat-n { font-size: 20px; font-weight: 700; line-height: 1; }
+      .stat-l { font-size: 10px; color: var(--muted); margin-top: 3px; font-weight: 500; }
+      .stat.queued .stat-n { color: var(--cyan); }
+      .stat.done   .stat-n { color: var(--green); }
+      .stat.paused .stat-n { color: var(--amber); }
+      .stat.clickable { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+      .stat.clickable:hover { border-color: var(--amber); background: rgba(251, 191, 36, 0.06); }
+
+      /* ── AI badge ── */
+      .ai-badge {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--muted);
+        padding: 7px 10px;
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      .ai-badge.ok   { color: var(--green); border-color: rgba(52, 211, 153, 0.3); }
+      .ai-badge.warn { color: var(--amber); border-color: rgba(251, 191, 36, 0.3); }
+
+      /* ── User email strip ── */
+      .user-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--muted);
+        padding: 4px 2px 0;
+      }
+
+      /* ── Error ── */
+      .error {
+        font-size: 12px;
+        color: var(--red);
+        margin-top: 5px;
+        padding: 6px 10px;
+        background: rgba(248, 113, 113, 0.08);
+        border: 1px solid rgba(248, 113, 113, 0.2);
+        border-radius: 7px;
+        display: none;
+      }
+      .error.show { display: block; }
+
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <!-- ── Header ── -->
+    <div class="header">
+      <div class="header-logo">⚡</div>
+      <div class="header-text">
+        <div class="header-title">Job Applier AI</div>
+        <div class="header-sub">AI-powered copilot for job applications</div>
+      </div>
+    </div>
+
+    <div class="body">
+
+      <!-- ── Not logged in ── -->
+      <div id="view-login">
+        <div class="card">
+          <div class="card-label">Sign In</div>
+          <input type="email"    id="email"    placeholder="Email"    autocomplete="email" />
+          <input type="password" id="password" placeholder="Password" autocomplete="current-password" />
+          <button class="btn btn-primary" id="login-btn">Sign In</button>
+          <div class="error" id="login-error"></div>
+        </div>
+      </div>
+
+      <!-- ── Logged in ── -->
+      <div id="view-main" class="hidden">
+
+        <div class="user-strip">
+          <span id="user-email"></span>
+          <button class="btn btn-danger btn-mini" id="logout-btn">Sign Out</button>
+        </div>
+
+        <!-- Copilot card -->
+        <div class="card">
+          <div class="card-label">Copilot Mode</div>
+          <div class="toggle-row">
+            <div class="toggle-info">
+              <div class="toggle-title">
+                <span class="dot dot-gray" id="cp-dot"></span>
+                <span id="cp-status">Off</span>
+              </div>
+              <div class="toggle-sub" id="cp-sub">Enable to auto-fill queued jobs</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="copilot-toggle" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <!-- Current job (shown when copilot is processing) -->
+          <div class="current-job hidden" id="current-job-box">
+            <strong id="current-job-title">—</strong>
+            <span id="current-job-company"></span>
+            <div class="current-job-actions">
+              <button class="btn btn-secondary btn-mini" id="goto-job-btn">Go to tab</button>
+              <button class="btn btn-danger btn-mini" id="skip-job-btn">Skip job</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Queue stats -->
+        <div class="card">
+          <div class="card-label">Queue</div>
+          <div class="stats-grid">
+            <div class="stat queued">
+              <div class="stat-n" id="stat-queued">—</div>
+              <div class="stat-l">Queued</div>
+            </div>
+            <div class="stat done">
+              <div class="stat-n" id="stat-done">—</div>
+              <div class="stat-l">Done</div>
+            </div>
+            <div class="stat paused clickable" id="stat-paused-box" title="Open Needs Answer">
+              <div class="stat-n" id="stat-paused">—</div>
+              <div class="stat-l">Paused</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- AI status -->
+        <div class="ai-badge" id="ai-badge">
+          <span>●</span>
+          <span id="ai-text">Checking AI...</span>
+        </div>
+
+        <!-- Actions -->
+        <div class="btn-row">
+          <button class="btn btn-secondary" id="dashboard-btn">
+            <span>📊</span> Dashboard
+          </button>
+          <button class="btn btn-secondary" id="sync-sessions-btn" title="Sync logged-in LinkedIn & Wellfound cookies">
+            <span>🔄</span> Sync Sessions
+          </button>
+        </div>
+        <div class="ai-badge hidden" id="sync-status"></div>
+
+      </div>
+    </div>
+
+    <script src="popup.ts" type="module"></script>
+  </body>
+</html>
