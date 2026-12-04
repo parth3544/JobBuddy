@@ -760,39 +760,56 @@ export function AvailableJobsPanel() {
       )}
 
       <div className="divide-y divide-gray-100">
-        {visible.length > 0 && (
-          <>
+        {visible.length > 0 && (() => {
+          const eligibleCloud = visible.filter(
+            (j) => j.status !== "applying" && j.status !== "done" && j.apply_mode !== "copilot"
+          );
+          const batchIds = eligibleCloud.slice(0, 25).map((j) => j.id);
+          const showBulkApply = statusFilter !== "applying" && statusFilter !== "done" && batchIds.length > 0;
+          return (
             <div className="flex items-center justify-between gap-2 py-2.5 px-1 text-sm">
               <label className="inline-flex items-center gap-2 font-medium text-gray-700">
                 <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} className="rounded border-gray-300" />
                 <span>Select all ({visible.length})</span>
               </label>
-              <button
-                type="button"
-                disabled={working || visible.length === 0}
-                onClick={async () => {
-                  const ids = visible.map((j) => j.id);
-                  if (!ids.length) return;
-                  setWorking(true);
-                  setApplyNotice(null);
-                  try {
-                    const res = await api.jobs.autoApplyBulk(ids);
-                    dropJobs(new Set(res.ids));
-                    setSelected(new Set());
-                    setApplyNotice({ type: "ok", text: `Started cloud auto-apply for ${res.dispatched} job(s). Check Apply Queue or Needs Answer.${deferredNote(res.deferred)}` });
-                  } catch (err) {
-                    setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Apply all failed." });
-                  } finally {
-                    setWorking(false);
-                  }
-                }}
-                className="h-9 px-3 rounded-control bg-fern text-white text-sm font-semibold hover:bg-fern-hover disabled:opacity-50"
-              >
-                {working ? "Starting…" : `Auto-apply these ${visible.length}`}
-              </button>
+              {showBulkApply && (
+                <button
+                  type="button"
+                  disabled={working}
+                  onClick={async () => {
+                    setWorking(true);
+                    setApplyNotice(null);
+                    try {
+                      const res = await api.jobs.autoApplyBulk(batchIds);
+                      dropJobs(new Set(res.ids));
+                      setSelected(new Set());
+                      const skipped = visible.length - eligibleCloud.length;
+                      const skipNote = skipped > 0 ? ` (${skipped} login-site/in-progress skipped)` : "";
+                      if (res.dispatched === 0 && (res.deferred ?? 0) > 0) {
+                        setApplyNotice({
+                          type: "err",
+                          text: `Daily apply limit reached (${res.deferred} job(s) stay queued for the next run).`,
+                        });
+                      } else {
+                        setApplyNotice({
+                          type: "ok",
+                          text: `Started cloud auto-apply for ${res.dispatched} job(s).${skipNote}${deferredNote(res.deferred)}`,
+                        });
+                      }
+                    } catch (err) {
+                      setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Apply all failed." });
+                    } finally {
+                      setWorking(false);
+                    }
+                  }}
+                  className="h-9 px-3 rounded-control bg-fern text-white text-sm font-semibold hover:bg-fern-hover disabled:opacity-50"
+                >
+                  {working ? "Starting…" : `Auto-apply these ${batchIds.length}`}
+                </button>
+              )}
             </div>
-          </>
-        )}
+          );
+        })()}
         {visible.map((job) => {
           const level      = job.level ?? detectLevel(job.job_title, job.experience_years);
           const isSelected = selected.has(job.id);
