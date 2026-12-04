@@ -50,22 +50,28 @@ function PersonalInfo({
   const [form, setForm]       = useState<Partial<UserProfile>>({});
   const [saving, setSaving]   = useState(false);
   const [error, setError]     = useState("");
+  const onProfileLoadedRef    = useRef(onProfileLoaded);
+  const onSuggestionsAppliedRef = useRef(onSuggestionsApplied);
+  onProfileLoadedRef.current = onProfileLoaded;
+  onSuggestionsAppliedRef.current = onSuggestionsApplied;
 
-  const load = useCallback(() => {
+  useEffect(() => {
     api.profile.get()
-      .then((p) => { setProfile(p); setForm(p); onProfileLoaded?.(p); })
+      .then((p) => {
+        setProfile(p);
+        setForm((prev) => (Object.keys(prev).length > 0 ? { ...p, ...prev } : p));
+        onProfileLoadedRef.current?.(p);
+      })
       .catch(() => {});
-  }, [onProfileLoaded]);
-
-  useEffect(load, [load]);
+  }, []);
 
   useEffect(() => {
     if (pendingSuggestions && Object.keys(pendingSuggestions).length > 0) {
       setForm((f) => ({ ...f, ...pendingSuggestions }));
       setEditing(true);
-      onSuggestionsApplied?.();
+      onSuggestionsAppliedRef.current?.();
     }
-  }, [pendingSuggestions, onSuggestionsApplied]);
+  }, [pendingSuggestions]);
 
   async function save() {
     setSaving(true); setError("");
