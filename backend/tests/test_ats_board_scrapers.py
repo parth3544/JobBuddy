@@ -54,3 +54,31 @@ def test_lever_and_ashby_public_json_apis():
 
 def test_unknown_career_url_returns_none():
     assert try_fetch_ats_board_jobs("https://example.com/careers", ["Developer"]) is None
+
+
+def test_extract_form_fields_lever_custom_question_labels():
+    from app.services.scraper import extract_form_fields
+
+    html = """
+    <form>
+      <ul>
+        <li class="application-question custom-question">
+          <div class="application-label">What is your notice period? <span class="required">✱</span></div>
+          <div class="application-field">
+            <input type="text" name="cards[d1c87fc5-e5a1-41cb-81ff-8c001ee7e6b9][field1]" required />
+          </div>
+        </li>
+        <li class="application-question custom-question">
+          <div class="application-label">Expected CTC (LPA)</div>
+          <div class="application-field">
+            <input type="text" name="cards[d1c87fc5-e5a1-41cb-81ff-8c001ee7e6b9][field2]" required />
+          </div>
+        </li>
+      </ul>
+    </form>
+    """
+    fields = extract_form_fields(html)
+    labels = [f["label"] for f in fields]
+    assert "What is your notice period?" in labels
+    assert "Expected CTC (LPA)" in labels
+    assert all("cards[" not in lbl for lbl in labels)

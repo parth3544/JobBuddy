@@ -244,22 +244,41 @@ def extract_form_fields(html: str) -> list[dict]:
             if lbl:
                 return lbl.get_text(strip=True)
 
-        # Walk up to find a wrapping <label>
+        # Walk up to find a wrapping <label> or ATS question container (e.g. Lever's
+        # <li class="application-question"><div class="application-label">...</div><div class="application-field"><input></div></li>)
         parent = el.parent
         for _ in range(6):
             if parent is None:
                 break
-            if isinstance(parent, Tag) and parent.name == "label":
-                # Return text excluding the input itself
-                parts = [
-                    s.strip() for s in parent.strings
-                    if s.strip() and s.strip() not in (
-                        el.get("value", ""), el.get("placeholder", "")
+            if isinstance(parent, Tag):
+                if parent.name == "label":
+                    parts = [
+                        s.strip() for s in parent.strings
+                        if s.strip() and s.strip() not in (
+                            el.get("value", ""), el.get("placeholder", "")
+                        )
+                    ]
+                    text = " ".join(parts).rstrip("*✱ ").strip()
+                    if text:
+                        return text
+                if parent.name in ("li", "div", "tr", "fieldset", "section"):
+                    q_lbl = parent.select_one(
+                        ".application-label, .question-label, .field-label, legend"
                     )
-                ]
-                text = " ".join(parts)
-                if text:
-                    return text
+                    if q_lbl and q_lbl is not el:
+                        text = q_lbl.get_text(" ", strip=True).rstrip("*✱ ").strip()
+                        if text:
+                            return text
+                    # Also handle <div class="field"><label>Question</label><input></div>
+                    if any(
+                        cls in (parent.get("class") or [])
+                        for cls in ("application-question", "custom-question", "field", "form-group", "question")
+                    ):
+                        direct_lbl = parent.find("label")
+                        if direct_lbl:
+                            text = direct_lbl.get_text(" ", strip=True).rstrip("*✱ ").strip()
+                            if text:
+                                return text
             parent = parent.parent
 
         # aria-labelledby (may contain multiple space-separated IDs)

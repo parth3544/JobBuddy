@@ -1446,6 +1446,11 @@ async def _run_cloud_apply(
                             if (!labelText && el.closest('label')) {
                                 labelText = el.closest('label').innerText;
                             }
+                            if (!labelText) {
+                                const qWrap = el.closest('.application-question, .custom-question, .field, .form-group');
+                                const qLbl = qWrap && qWrap.querySelector('.application-label, .question-label, .field-label, label, legend');
+                                if (qLbl) labelText = qLbl.innerText;
+                            }
                             const key = [labelText, el.getAttribute('aria-label'), el.placeholder, el.name]
                                 .map(norm)
                                 .find((k) => k && answerMap[k] !== undefined);
