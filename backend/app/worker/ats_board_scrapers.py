@@ -1,5 +1,5 @@
 """
-Official Public ATS JSON API Connectors — Greenhouse, Lever, and Ashby.
+Official Public ATS JSON API Connectors — Greenhouse, Lever, Ashby, SmartRecruiters, Workday.
 
 Why use these instead of Playwright/HTML scraping?
   - Zero CAPTCHAs, zero cookies, zero headless browser overhead.
@@ -84,15 +84,58 @@ def _matches_keywords(text: str, keywords: list[str]) -> bool:
     return False
 
 
+def _company_name(career_url: str, slug: str) -> str:
+    """Catalog name when we know the board ("Hevo Data", not "Hevodata")."""
+    from app.worker.career_page_catalog import CATALOG
+
+    key = career_url.strip().rstrip("/").lower()
+    for e in CATALOG:
+        if e.url.rstrip("/").lower() == key:
+            return e.company
+    return slug.split("|")[0].replace("-", " ").replace("_", " ").title()
+
+
+def _iso(value) -> str | None:
+    """Normalize an ATS timestamp (ISO string or epoch ms) to ISO-8601 UTC."""
+    from datetime import datetime, timezone
+
+    if value in (None, ""):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(value / 1000, tz=timezone.utc).isoformat()
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+_WD_POSTED_RE = re.compile(r"posted\s+(today|yesterday|(\d+)\+?\s+days?\s+ago)", re.I)
+
+
+def _workday_posted(text: str | None) -> str | None:
+    """'Posted 3 Days Ago' -> ISO date. '30+ Days Ago' maps to 30 days."""
+    from datetime import datetime, timedelta, timezone
+
+    m = _WD_POSTED_RE.search(text or "")
+    if not m:
+        return None
+    word = m.group(1).lower()
+    days = 0 if word == "today" else 1 if word == "yesterday" else int(m.group(2))
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
 def try_fetch_ats_board_jobs(career_url: str, keywords: list[str]) -> list[dict] | None:
     """
-    If `career_url` is a Greenhouse, Lever, or Ashby board, fetch jobs via
-    their official public JSON API. Returns None if not a supported ATS URL.
+    If `career_url` is a Greenhouse, Lever, Ashby, SmartRecruiters or Workday
+    board, fetch jobs via the vendor's public JSON API. Returns None if not a
+    supported ATS URL. Each job carries `posted_at` (ISO) when the API gives one.
     """
     board = _extract_board_slug(career_url)
     if not board:
         return None
     vendor, slug = board
+    company = _company_name(career_url, slug)
+    search_terms = [k for k in keywords if k.strip()][:3] or [""]
 
     try:
         if vendor == "greenhouse":
@@ -103,10 +146,19 @@ def try_fetch_ats_board_jobs(career_url: str, keywords: list[str]) -> list[dict]
             items = [
                 {
                     "title": j.get("title", ""),
-                    "company": slug.replace("-", " ").title(),
-                    "url": j.get("absolute_url", ""),
+                    "company": company,
+                    # Greenhouse's embeddable application page, not absolute_url:
+                    # many companies point absolute_url (and even the hosted board
+                    # page) at their marketing site — cookie banners, 403s, no form.
+                    # The embed page never redirects and always carries the form
+                    # (verified live: Databricks 18 fields, Rubrik 23).
+                    "url": (
+                        f"https://boards.greenhouse.io/embed/job_app?for={slug}&token={j['id']}"
+                        if j.get("id") else j.get("absolute_url", "")
+                    ),
                     "location": (j.get("location") or {}).get("name", ""),
                     "description": BeautifulSoup(_html.unescape(j.get("content") or ""), "lxml").get_text(" ", strip=True)[:8000],
+                    "posted_at": _iso(j.get("first_published") or j.get("updated_at")),
                     "from_ats": True,
                 }
                 for j in raw
@@ -119,54 +171,76 @@ def try_fetch_ats_board_jobs(career_url: str, keywords: list[str]) -> list[dict]
             items = [
                 {
                     "title": j.get("text", ""),
-                    "company": slug.replace("-", " ").title(),
-                    "url": j.get("hostedUrl", ""),
-                    "location": (j.get("categories") or {}).get("location", ""),
+                    "company": company,
+                    # The /apply page holds the form; the posting page only has a button.
+                    "url": j.get("applyUrl") or (f"{j['hostedUrl'].rstrip('/')}/apply" if j.get("hostedUrl") else ""),
+                    "location": ", ".join(
+                        x for x in ((j.get("categories") or {}).get("allLocations") or [(j.get("categories") or {}).get("location", "")]) if x
+                    ),
                     "description": (j.get("descriptionPlain") or "")[:8000],
+                    "posted_at": _iso(j.get("createdAt")),
                     "from_ats": True,
                 }
                 for j in (raw if isinstance(raw, list) else [])
             ]
         elif vendor == "smartrecruiters":
-            q_param = keywords[0] if keywords else ""
+            # SmartRecruiters searches server-side: one query per keyword.
             api_url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
-            resp = httpx.get(api_url, params={"q": q_param, "limit": 50}, timeout=12.0, follow_redirects=True)
-            resp.raise_for_status()
-            raw = resp.json().get("content", [])
-            items = [
-                {
-                    "title": j.get("name", ""),
-                    "url": f"https://jobs.smartrecruiters.com/{slug}/{j.get('id', '')}",
-                    "location": (j.get("location") or {}).get("city", ""),
-                    "description": (j.get("department") or {}).get("label", ""),
-                    "from_ats": True,
-                }
-                for j in raw
-                if j.get("id")
-            ]
+            items, seen_ids = [], set()
+            for term in search_terms:
+                params = {"limit": 100, **({"q": term} if term else {})}  # q="" returns nothing
+                resp = httpx.get(api_url, params=params, timeout=12.0, follow_redirects=True)
+                resp.raise_for_status()
+                for j in resp.json().get("content", []):
+                    if not j.get("id") or j["id"] in seen_ids:
+                        continue
+                    seen_ids.add(j["id"])
+                    loc = j.get("location") or {}
+                    items.append({
+                        "title": j.get("name", ""),
+                        "company": company,
+                        # The API's company identifier is case-exact; a wrong case
+                        # redirects the posting link to smartrecruiters.com.
+                        "url": f"https://jobs.smartrecruiters.com/{(j.get('company') or {}).get('identifier') or slug}/{j['id']}",
+                        "location": ", ".join(x for x in (loc.get("city"), loc.get("region"), (loc.get("country") or "").upper()) if x)
+                        + (" (Remote)" if loc.get("remote") else ""),
+                        "description": " ".join(
+                            x for x in ((j.get("department") or {}).get("label"), (j.get("function") or {}).get("label")) if x
+                        ),
+                        "posted_at": _iso(j.get("releasedDate")),
+                        "from_ats": True,
+                    })
         elif vendor == "workday":
+            # Workday searches server-side: POST each keyword as searchText.
             tenant, wd_num, site = slug.split("|", 2)
             api_url = f"https://{tenant}.{wd_num}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
-            q_param = keywords[0] if keywords else ""
-            resp = httpx.post(
-                api_url,
-                json={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": q_param},
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
-                timeout=12.0,
-            )
-            resp.raise_for_status()
-            raw = resp.json().get("jobPostings", [])
-            items = [
-                {
-                    "title": j.get("title", ""),
-                    "url": f"https://{tenant}.{wd_num}.myworkdayjobs.com/{site}{j.get('externalPath', '')}",
-                    "location": j.get("locationsText", ""),
-                    "description": "",
-                    "from_ats": True,
-                }
-                for j in raw
-                if j.get("externalPath")
-            ]
+            items, seen_paths = [], set()
+            for term in search_terms:
+                for offset in (0, 20):
+                    resp = httpx.post(
+                        api_url,
+                        json={"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": term},
+                        headers={"Content-Type": "application/json", "Accept": "application/json"},
+                        timeout=12.0,
+                    )
+                    resp.raise_for_status()
+                    raw = resp.json().get("jobPostings", [])
+                    for j in raw:
+                        path = j.get("externalPath")
+                        if not path or path in seen_paths:
+                            continue
+                        seen_paths.add(path)
+                        items.append({
+                            "title": j.get("title", ""),
+                            "company": company,
+                            "url": f"https://{tenant}.{wd_num}.myworkdayjobs.com/{site}{path}",
+                            "location": j.get("locationsText", ""),
+                            "description": " ".join(j.get("bulletFields") or []),
+                            "posted_at": _workday_posted(j.get("postedOn")),
+                            "from_ats": True,
+                        })
+                    if len(raw) < 20:
+                        break
         else:  # ashby
             api_url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
             resp = httpx.get(api_url, timeout=12.0, follow_redirects=True)
@@ -175,10 +249,15 @@ def try_fetch_ats_board_jobs(career_url: str, keywords: list[str]) -> list[dict]
             items = [
                 {
                     "title": j.get("title", ""),
-                    "company": slug.replace("-", " ").title(),
-                    "url": j.get("jobUrl") or j.get("applyUrl", ""),
-                    "location": j.get("location", ""),
+                    "company": company,
+                    # applyUrl is the page with the application form (jobUrl is a JS
+                    # page whose HTML has no form, so autofill found nothing).
+                    "url": j.get("applyUrl") or j.get("jobUrl", ""),
+                    "location": " / ".join(
+                        x for x in [j.get("location", "")] + [s.get("location", "") for s in (j.get("secondaryLocations") or [])] if x
+                    ),
                     "description": (j.get("descriptionPlain") or "")[:8000],
+                    "posted_at": _iso(j.get("publishedAt")),
                     "from_ats": True,
                 }
                 for j in raw

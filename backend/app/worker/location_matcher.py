@@ -192,11 +192,8 @@ def location_matches_config(
     if not cfg_loc or not loc:
         return True, "ok"
 
-    if is_remote_job:
-        return True, "ok"
-
     # Split multi-location postings (e.g. "San Francisco, CA • New York, NY") and
-    # pass if ANY listed city matches the user's configured location.
+    # pass if ANY listed place matches the user's configured location.
     cfg_tokens = _extract_tokens(cfg_loc)
     segments = [s.strip() for s in re.split(r"[•●|;/]+", loc) if s.strip()]
     if not segments:
@@ -204,9 +201,111 @@ def location_matches_config(
 
     last_reason = f"location {loc!r} does not match configured {cfg_loc!r}"
     for seg in segments:
-        ok, reason = _match_single_location(seg, cfg_loc, cfg_tokens)
+        if _REMOTE_RE.search(seg):
+            ok, reason = _match_remote_segment(seg, cfg_loc, cfg_tokens)
+        else:
+            ok, reason = _match_single_location(seg, cfg_loc, cfg_tokens)
         if ok:
             return True, "ok"
         last_reason = reason
 
     return False, last_reason
+
+
+# ── Remote postings ──────────────────────────────────────────────────────────
+# "Remote" alone used to match every configured location, so a Bengaluru user
+# got "US - Remote" and "Remote - Estonia" jobs they cannot take (payroll and
+# tax residency limit most remote roles to one country). A remote segment now
+# matches only when it is open worldwide, or limited to the user's country,
+# region or city.
+
+_REMOTE_FILLER_RE = re.compile(
+    r"\b(remote|work\s+from\s+home|wfh|fully|only|based|friendly|first|hybrid|from|in|the|within|role|position|anywhere)\b",
+    re.IGNORECASE,
+)
+_WORLDWIDE = {"worldwide", "global", "globally", "international", "any location", "everywhere"}
+_COUNTRY_ALIASES: dict[str, str] = {
+    "india": "in", "ind": "in", "in": "in", "bharat": "in",
+    "us": "us", "usa": "us", "u s": "us", "united states": "us", "united states of america": "us", "america": "us",
+    "uk": "gb", "united kingdom": "gb", "england": "gb", "gb": "gb", "britain": "gb",
+    "canada": "ca", "ca": "ca", "germany": "de", "de": "de", "france": "fr", "spain": "es",
+    "netherlands": "nl", "ireland": "ie", "poland": "pl", "portugal": "pt", "estonia": "ee",
+    "singapore": "sg", "sg": "sg", "australia": "au", "au": "au", "japan": "jp", "brazil": "br",
+    "mexico": "mx", "israel": "il", "uae": "ae", "united arab emirates": "ae", "philippines": "ph",
+    # Big job-market cities, so the common cases need no geocoder call.
+    **{c: "in" for c in (
+        "bengaluru", "bangalore", "mumbai", "pune", "hyderabad", "gurugram", "gurgaon", "noida",
+        "delhi", "new delhi", "chennai", "kolkata", "ahmedabad", "jaipur", "kochi", "coimbatore",
+        "indore", "chandigarh", "thiruvananthapuram", "trivandrum", "karnataka", "maharashtra",
+        "telangana", "tamil nadu", "haryana", "ncr", "delhi ncr",
+    )},
+    **{c: "us" for c in ("san francisco", "new york", "seattle", "austin", "boston", "chicago", "los angeles")},
+    "london": "gb", "toronto": "ca", "berlin": "de", "dublin": "ie", "amsterdam": "nl",
+}
+_REGIONS: dict[str, set[str]] = {
+    "apac": {"in", "sg", "au", "jp", "ph", "my", "id", "nz", "kr", "hk", "th", "vn", "lk", "bd", "pk"},
+    "asia": {"in", "sg", "jp", "ph", "my", "id", "kr", "hk", "th", "vn", "lk", "bd", "pk", "ae", "il"},
+    "asia pacific": {"in", "sg", "au", "jp", "ph", "my", "id", "nz", "kr", "hk", "th", "vn"},
+    "south asia": {"in", "lk", "bd", "pk", "np"},
+    "emea": {"gb", "ie", "de", "fr", "es", "nl", "pl", "pt", "ee", "il", "ae", "za", "se", "it", "ch", "at", "be", "dk", "fi", "no"},
+    "europe": {"gb", "ie", "de", "fr", "es", "nl", "pl", "pt", "ee", "se", "it", "ch", "at", "be", "dk", "fi", "no"},
+    "eu": {"ie", "de", "fr", "es", "nl", "pl", "pt", "ee", "se", "it", "at", "be", "dk", "fi"},
+    "americas": {"us", "ca", "mx", "br", "ar", "co", "cl", "pe"},
+    "north america": {"us", "ca", "mx"},
+    "latam": {"mx", "br", "ar", "co", "cl", "pe"},
+}
+
+
+@lru_cache(maxsize=512)
+def _country_code(query: str) -> str | None:
+    """ISO country code for a place name: local aliases first, then Nominatim."""
+    q = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", (query or "").lower())).strip()
+    if not q:
+        return None
+    if q in _COUNTRY_ALIASES:
+        return _COUNTRY_ALIASES[q]
+    parts = [re.sub(r"[^\w\s]", "", p).strip() for p in re.split(r"[,\-()]", (query or "").lower())]
+    parts = [p for p in parts if p]
+    # Full names first: in "San Francisco, CA" the "CA" is a US state, not Canada.
+    for part in reversed(parts):
+        if len(part) > 2 and part in _COUNTRY_ALIASES:
+            return _COUNTRY_ALIASES[part]
+    for part in reversed(parts):
+        if part in _COUNTRY_ALIASES:
+            return _COUNTRY_ALIASES[part]
+    try:
+        resp = httpx.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": query, "format": "json", "limit": 1, "addressdetails": 1},
+            headers={"User-Agent": "JobBuddy/1.0"},
+            timeout=5.0,
+        )
+        if resp.status_code == 200 and resp.json():
+            cc = ((resp.json()[0].get("address") or {}).get("country_code") or "").lower()
+            return cc or None
+    except Exception:
+        return None
+    return None
+
+
+def _match_remote_segment(seg: str, cfg_loc: str, cfg_tokens: list[str]) -> tuple[bool, str]:
+    rest = _REMOTE_FILLER_RE.sub(" ", seg)
+    rest = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", rest)).strip().lower()
+    if not rest or rest in _WORLDWIDE:
+        return True, "ok"
+
+    user_cc = _country_code(cfg_loc)
+    if rest in _REGIONS:
+        if user_cc is None or user_cc in _REGIONS[rest]:
+            return True, "ok"
+        return False, f"remote job limited to {rest.upper()}, outside {cfg_loc!r}"
+
+    job_cc = _country_code(rest)
+    if job_cc and user_cc:
+        # Same country (e.g. "Remote - India", "Remote - Mumbai" for a Bengaluru user) is fine.
+        if job_cc == user_cc:
+            return True, "ok"
+        return False, f"remote job limited to {rest!r}, outside {cfg_loc!r}"
+
+    # Country unknown on either side: do not hide the job when we cannot tell.
+    return True, "ok"

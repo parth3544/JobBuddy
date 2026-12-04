@@ -6,10 +6,11 @@ THE PRINCIPLE
 Autopilot only where it is safe; everywhere else, ask the user. "Safe" means
 all of these are true:
 
-  1. SITE     The form is public (Greenhouse, Lever, Ashby, Google Forms, plain
-              career pages). Login sites (LinkedIn, Naukri, Internshala,
-              Workday …) go to the user's extension; a bot on the user's own
-              account risks a ban. Rule source: queue_utils.classify_apply_mode.
+  1. SITE     The form is public and fillable from the server (Greenhouse,
+              Lever, Google Forms, plain career pages). Login sites (LinkedIn,
+              Naukri, Internshala, Workday …) and JavaScript-only forms (Ashby,
+              SmartRecruiters) go to the user's extension; a bot on the user's
+              own account risks a ban. Rule source: queue_utils.classify_apply_mode.
   2. MATCH    The LLM match rating is at or above the user's minimum (default
               4/5 = "strong match"). Low-fit volume gets fewer interviews than
               a few good applications.
@@ -82,7 +83,7 @@ def normalize_company(name: str | None) -> str:
 
 def site_hold_reason(job_url: str, source: str | None) -> str | None:
     if classify_apply_mode(job_url, source) == "copilot":
-        return "this site needs your login. Use Open and fill with the browser helper."
+        return "this site needs your login or a browser to fill its form. Use Open and fill with the browser helper."
     return None
 
 

@@ -44,7 +44,7 @@ def test_from_config_reads_columns_and_falls_back():
 @pytest.mark.parametrize("url", [
     "https://boards.greenhouse.io/acme/jobs/1",
     "https://jobs.lever.co/acme/123",
-    "https://jobs.ashbyhq.com/acme/abc",
+    "https://boards.greenhouse.io/embed/job_app?for=acme&token=1",
     "https://docs.google.com/forms/d/e/xyz/viewform",
 ])
 def test_public_forms_are_safe(url):
@@ -55,6 +55,8 @@ def test_public_forms_are_safe(url):
     ("https://www.linkedin.com/jobs/view/123", "linkedin"),
     ("https://www.naukri.com/job-listings-x", "naukri"),
     ("https://internshala.com/internship/detail/x", "internshala"),
+    ("https://jobs.ashbyhq.com/acme/abc/application", "career_page"),
+    ("https://jobs.smartrecruiters.com/Acme/123", "career_page"),
 ])
 def test_login_sites_are_held(url, source):
     reason = site_hold_reason(url, source)

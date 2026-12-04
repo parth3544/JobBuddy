@@ -132,6 +132,7 @@ def _compute_priority(
     user_skills: list[str] | None = None,
     job_skills: list[str] | None = None,
     description: str = "",
+    posted_at: datetime | None = None,
 ) -> int:
     """
     Score 0–100. Higher = show first in the Available Jobs queue.
@@ -143,6 +144,7 @@ def _compute_priority(
     +15  keyword exact match in title (not just generic-tech bypass)
     +10  ATS source (Greenhouse/Lever/Ashby) or +5 career page
     + 5  complete company name (-10 if missing)
+    +15  posted in the last 3 days (+10 ≤7 days, +5 ≤14 days, -10 older than 45 days)
     """
     score = 0
     if easy_apply:
@@ -180,6 +182,18 @@ def _compute_priority(
 
     if source == "career_page":
         score += 10 if from_ats else 5
+
+    # Fresh postings first: early applicants get read. Stale ones sink.
+    if posted_at is not None:
+        age_days = (datetime.utcnow() - posted_at).total_seconds() / 86400
+        if age_days <= 3:
+            score += 15
+        elif age_days <= 7:
+            score += 10
+        elif age_days <= 14:
+            score += 5
+        elif age_days > 45:
+            score -= 10
     return max(0, min(score, 100))
 
 
@@ -2280,18 +2294,21 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
             select(_CareerUserProfile).where(_CareerUserProfile.user_id == user_id)
         ).scalar_one_or_none()
         user_degree_rank = _career_extract_deg(_career_prof)
+        _skills_raw = ((_career_prof.structured_data or {}).get("skills", []) if _career_prof else [])
+        career_user_skills = [str(x) for x in _skills_raw] if isinstance(_skills_raw, list) else []
         remote_only = bool(getattr(cfg, "remote_only", False))
 
         total_added = 0
         results_by_url: dict[str, int] = {}
 
+        from app.worker.career_page_catalog import CATALOG as _CATALOG
+        catalog_templates = {e.url: e.search_url for e in _CATALOG if getattr(e, "search_url", None)}
+
         def _fetch_one_career_url(c_url: str) -> tuple[str, list[dict]]:
             import json as _json
-            from app.worker.ats_board_scrapers import try_fetch_ats_board_jobs, build_search_param_urls
-            from app.services.scraper import fetch_page
 
             # 6h Redis cache per (url, primary keyword) so 250+ catalog scans stay fast
-            cache_key = f"jobbuddy:career_cache:{hashlib.sha256((c_url + '|' + ','.join(keywords_lower[:2])).encode()).hexdigest()[:16]}"
+            cache_key = f"jobbuddy:career_cache:v2:{hashlib.sha256((c_url + '|' + ','.join(keywords_lower[:2])).encode()).hexdigest()[:16]}"
             try:
                 r = _redis_client()
                 cached = r.get(cache_key)
@@ -2300,22 +2317,17 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
             except Exception:
                 pass
 
-            extracted = try_fetch_ats_board_jobs(c_url, keywords_lower)
-            if extracted is None:
-                res = fetch_page(c_url)
-                if res.ok:
-                    extracted = _extract_jobs_from_html(res.html, c_url, keywords_lower, cfg)
-                else:
-                    extracted = []
-
-                # If base page yields 0 jobs (many portals require search params), probe ?q= / ?search=
-                if not extracted and keywords_lower:
-                    for q_url in build_search_param_urls(c_url, keywords_lower)[:2]:
-                        q_res = fetch_page(q_url)
-                        if q_res.ok:
-                            extracted = _extract_jobs_from_html(q_res.html, q_url, keywords_lower, cfg)
-                            if extracted:
-                                break
+            # The resolver works out HOW this site searches (ATS API, Workday
+            # searchText, its own search form, or a probed ?param=) once, caches
+            # that plan for 7 days, and runs the user's keywords through it.
+            from app.worker.career_search import search_career_page
+            plan, extracted = search_career_page(
+                c_url,
+                list(cfg.keywords or []),
+                html_extractor=lambda html, url: _extract_jobs_from_html(html, url, keywords_lower, cfg),
+                catalog_template=catalog_templates.get(c_url),
+            )
+            logger.info("Career search %s via %s: %d jobs", c_url, plan.kind, len(extracted))
 
             try:
                 r = _redis_client()
@@ -2495,6 +2507,15 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
                         if title_lvl != "other":
                             job_level = title_lvl
                     job_fp = _job_fingerprint(title, company, enriched_location or job.get("location") or "")
+                    posted_at = _parse_posted_at(job.get("posted_at"))
+                    # Some boards keep postings "open" for years (a 2018 Unacademy
+                    # role was still listed). Older than ~4 months is not a real opening.
+                    if posted_at and (datetime.utcnow() - posted_at).days > STALE_POSTING_DAYS:
+                        logger.info("Career page STALE-REJECT posted=%s url=%s", posted_at.date(), url)
+                        continue
+                    # Rank on the same inputs as platform jobs: location, skill
+                    # overlap with the user's resume, and freshness. Without
+                    # these every career-page job scored the same.
                     job_priority = _compute_priority(
                         easy_apply=False,
                         salary_text=enriched_salary or "",
@@ -2503,6 +2524,14 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
                         title=title,
                         expanded_kw=expanded_kw,
                         from_ats=bool(job.get("from_ats")),
+                        job_location=final_loc,
+                        cfg_location=_cfg_loc,
+                        remote_only=remote_only,
+                        company_name=company,
+                        user_skills=career_user_skills,
+                        job_skills=enriched_skills,
+                        description=description or "",
+                        posted_at=posted_at,
                     )
 
                     db.execute(
@@ -2521,6 +2550,7 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
                             job_level=job_level or None,
                             job_fingerprint=job_fp,
                             priority_score=job_priority,
+                            posted_at=posted_at,
                             easy_apply=False,
                             source="career_page",
                             status="queued",
@@ -2544,6 +2574,24 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
 
     logger.info("scan_career_pages_task user=%s: added=%d", user_id, total_added)
     return {"added": total_added, "by_url": results_by_url}
+
+
+# Postings published longer ago than this are treated as stale and skipped.
+STALE_POSTING_DAYS = 120
+
+
+def _parse_posted_at(value) -> datetime | None:
+    """ISO string from an ATS adapter -> naive UTC datetime (the DB stores naive UTC)."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        from datetime import timezone
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
 
 
 def _domain_to_company(url: str) -> str:
