@@ -14,7 +14,7 @@ import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/useAuth";
-import { api } from "@/lib/api";
+import { api, preloadAppData } from "@/lib/api";
 import { JobBuddyLogo } from "@/components/JobBuddyLogo";
 
 type IconName = "home" | "jobs" | "resume" | "chat" | "applied";
@@ -121,6 +121,15 @@ export function NavBar() {
       .then((res) => setNeedsAnswerCount(res.paused_job_count ?? 0))
       .catch(() => {});
   }, [isAuthenticated, pathname, visible]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    for (const { href } of [...PRIMARY_LINKS, ...ACCOUNT_LINKS]) {
+      router.prefetch?.(href);
+    }
+    router.prefetch?.("/ats-checker");
+    preloadAppData();
+  }, [isAuthenticated, router]);
 
   useEffect(() => {
     setAccountOpen(false);

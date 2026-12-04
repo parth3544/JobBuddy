@@ -24,9 +24,9 @@ export const metadata: Metadata = {
   description:
     "JobBuddy finds matching jobs, applies where it is safe, and asks you only when it needs you.",
   icons: {
-    icon: "/logo-v2.svg",
-    shortcut: "/logo-v2.svg",
-    apple: "/logo-v2.svg",
+    icon: "/icon.svg",
+    shortcut: "/icon.svg",
+    apple: "/icon.svg",
   },
 };
 
