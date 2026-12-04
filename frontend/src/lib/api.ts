@@ -364,9 +364,19 @@ export function authHeader(): HeadersInit {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// The host (Render) answers 502/503/504 with its own HTML page while the
+// backend restarts or is busy. Showing that HTML as an error put a whole web
+// page into the notice box; say what happened instead.
+const GATEWAY_MESSAGE =
+  "The server is restarting or busy. Your saved jobs are safe. Try again in a minute.";
+
 async function parseErrorMessage(res: Response): Promise<string> {
   const text = await res.text();
   let message = `${res.status} ${res.statusText}`;
+  const looksLikeHtml = /^\s*<(!doctype|html)/i.test(text);
+  if (looksLikeHtml || ([502, 503, 504].includes(res.status) && !text.trim().startsWith("{"))) {
+    return GATEWAY_MESSAGE;
+  }
   try {
     const json = JSON.parse(text);
     message = typeof json.detail === "string"

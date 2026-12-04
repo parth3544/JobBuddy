@@ -63,7 +63,7 @@ async function proxy(
   } catch (err) {
     console.error(`[api-proxy] Failed to reach ${targetUrl}:`, err);
     return NextResponse.json(
-      { detail: "Backend service unavailable" },
+      { detail: "The server is restarting or busy. Your saved jobs are safe. Try again in a minute." },
       { status: 502 }
     );
   }

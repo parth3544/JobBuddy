@@ -88,6 +88,26 @@ describe("request", () => {
     await expect(request("/profile/")).rejects.toThrow("Profile not found");
   });
 
+  it("replaces the host's HTML 502 page with a plain message", async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      statusText: "Bad Gateway",
+      text: async () => '<!DOCTYPE html> <html lang="en"><head><title>502</title></head></html>',
+    });
+    await expect(request("/jobs/trigger")).rejects.toThrow(/server is restarting or busy/);
+  });
+
+  it("keeps a JSON detail even on a 502 from our own proxy", async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      statusText: "Bad Gateway",
+      text: async () => JSON.stringify({ detail: "Backend service unavailable" }),
+    });
+    await expect(request("/jobs/trigger")).rejects.toThrow("Backend service unavailable");
+  });
+
   it("extracts validation errors from FastAPI detail array", async () => {
     fetchMock.mockResolvedValueOnce({
       ok: false,
