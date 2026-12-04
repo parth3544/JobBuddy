@@ -73,6 +73,12 @@ export function AvailableJobsPanel() {
   const [statusFilter, setStatusFilter] = useState<string>("queued");
   const [scanningAll, setScanningAll] = useState(false);
   const [applyNotice, setApplyNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!applyNotice) return;
+    const t = setTimeout(() => setApplyNotice(null), 6000);
+    return () => clearTimeout(t);
+  }, [applyNotice]);
   const [draftModal, setDraftModal] = useState<{
     jobTitle: string;
     companyName: string;
@@ -317,7 +323,11 @@ export function AvailableJobsPanel() {
       setSelected((prev) => { const n = new Set(prev); n.delete(jobId); return n; });
       setApplyNotice({ type: "ok", text: "Auto-apply started in the cloud! Track progress in the Apply Queue tab (works from mobile too)." });
     } catch (err) {
-      setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Failed to start auto-apply." });
+      const msg = err instanceof Error ? err.message : "Failed to start auto-apply.";
+      setApplyNotice({ type: "err", text: msg });
+      if (msg.includes("Job is already")) {
+        load();
+      }
     } finally {
       setApplyingIds((prev) => { const n = new Set(prev); n.delete(jobId); return n; });
     }
@@ -721,7 +731,7 @@ export function AvailableJobsPanel() {
       {/* Bulk bar */}
       {applyNotice && (
         <div className="mb-3">
-          <AlertMessage msg={applyNotice} />
+          <AlertMessage msg={applyNotice} onDismiss={() => setApplyNotice(null)} />
         </div>
       )}
 

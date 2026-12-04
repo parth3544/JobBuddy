@@ -1123,7 +1123,12 @@ async def trigger_cloud_auto_apply(
     Works from mobile or desktop without the Chrome extension.
     """
     job = await _get_job(job_id, current_user.id, db)
-    if job.status not in ("queued", "paused", "failed"):
+    stale_applying = (
+        job.status == "applying"
+        and job.processed_at is not None
+        and (datetime.utcnow() - job.processed_at).total_seconds() > 300
+    )
+    if job.status not in ("queued", "paused", "failed") and not stale_applying:
         raise HTTPException(status_code=400, detail=f"Job is already '{job.status}'.")
 
     if await _remaining_apply_slots(current_user, db) <= 0:
