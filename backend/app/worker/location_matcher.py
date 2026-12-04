@@ -120,6 +120,76 @@ def _geocode(query: str) -> tuple[float, float, tuple[float, float, float, float
         return None
 
 
+# ── Shared geocode cache ─────────────────────────────────────────────────────
+# Nominatim is slow (up to 5 s a call, ~1 call/s allowed) and the in-process LRU
+# is lost on every restart. On Render the instance restarts often, so the first
+# Jobs page load after each restart geocoded every job location again: measured
+# 12 s for 300 jobs. Results now live in Redis (shared by the worker and the
+# API, kept 30 days), and the API's read path never calls Nominatim for job
+# locations (allow_network=False): the worker already geocoded them when it
+# saved the jobs.
+
+_UNKNOWN = object()          # offline and not cached: cannot tell
+_GEO_TTL_SEC = 30 * 86400
+_GEO_MISS_TTL_SEC = 86400    # "not found" (or a network error) is retried after a day
+_memo: dict[tuple[str, str], object] = {}
+
+
+def _redis():
+    import redis
+    from app.config import settings
+    return redis.Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=0.5)
+
+
+def _cache_key(kind: str, q: str) -> str:
+    import hashlib
+    return f"jobbuddy:geo:{kind}:" + hashlib.sha1(q.strip().lower().encode()).hexdigest()[:20]
+
+
+def _cache_get(kind: str, q: str):
+    """Return the cached value, None for a cached miss, or _UNKNOWN if not cached."""
+    import json
+    if (kind, q) in _memo:
+        return _memo[(kind, q)]
+    try:
+        raw = _redis().get(_cache_key(kind, q))
+    except Exception:
+        return _UNKNOWN
+    if raw is None:
+        return _UNKNOWN
+    val = json.loads(raw)
+    if kind == "geo" and val is not None:
+        val = (val[0], val[1], tuple(val[2]), val[3])
+    if len(_memo) > 4096:
+        _memo.clear()
+    _memo[(kind, q)] = val
+    return val
+
+
+def _cache_set(kind: str, q: str, val) -> None:
+    import json
+    _memo[(kind, q)] = val
+    try:
+        _redis().set(_cache_key(kind, q), json.dumps(val), ex=_GEO_TTL_SEC if val is not None else _GEO_MISS_TTL_SEC)
+    except Exception:
+        pass
+
+
+def _geo(query: str, allow_network: bool = True):
+    """Geocode with the shared cache. Returns a geo tuple, None, or _UNKNOWN (offline)."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    cached = _cache_get("geo", q)
+    if cached is not _UNKNOWN:
+        return cached
+    if not allow_network:
+        return _UNKNOWN
+    val = _geocode(q)
+    _cache_set("geo", q, val)
+    return val
+
+
 def _in_bbox(lat: float, lon: float, bbox: tuple[float, float, float, float]) -> bool:
     south, north, west, east = bbox
     if south == north == west == east == 0.0:
@@ -127,7 +197,9 @@ def _in_bbox(lat: float, lon: float, bbox: tuple[float, float, float, float]) ->
     return south <= lat <= north and west <= lon <= east
 
 
-def _match_single_location(loc: str, cfg_loc: str, cfg_tokens: list[str]) -> tuple[bool, str]:
+def _match_single_location(
+    loc: str, cfg_loc: str, cfg_tokens: list[str], allow_network: bool = True
+) -> tuple[bool, str]:
     """Match a single location segment against the configured target."""
     # 1. Fast local check: exact, word-contained, or typo-level fuzzy match on primary tokens
     job_tokens = _extract_tokens(loc)
@@ -141,9 +213,13 @@ def _match_single_location(loc: str, cfg_loc: str, cfg_tokens: list[str]) -> tup
             ):
                 return True, "ok"
 
-    # 2. Dynamic geographic resolution via Nominatim
-    cfg_geo = _geocode(cfg_loc)
-    job_geo = _geocode(loc)
+    # 2. Dynamic geographic resolution via Nominatim (shared cache first).
+    #    The user's own configured place may always be looked up (one call per
+    #    config); job places only when the caller allows network calls.
+    cfg_geo = _geo(cfg_loc, allow_network=True)
+    job_geo = _geo(loc, allow_network=allow_network)
+    if job_geo is _UNKNOWN:
+        return True, "ok (not checked offline)"
     if cfg_geo and job_geo:
         cfg_lat, cfg_lon, cfg_bbox, cfg_type = cfg_geo
         job_lat, job_lon, _, _ = job_geo
@@ -178,8 +254,15 @@ def location_matches_config(
     job_location: str | None,
     cfg_location: str | None,
     remote_only: bool = False,
+    allow_network: bool = True,
 ) -> tuple[bool, str]:
-    """Dynamically check whether a job's location matches the user's SearchConfig."""
+    """
+    Dynamically check whether a job's location matches the user's SearchConfig.
+
+    allow_network=False (API read path): job places are judged from local rules
+    and the shared geocode cache only; a place that cannot be judged offline is
+    kept, because the worker already checked it when it saved the job.
+    """
     loc = (job_location or "").strip()
     cfg_loc = (cfg_location or "").strip()
     is_remote_job = bool(_REMOTE_RE.search(loc)) if loc else False
@@ -202,9 +285,9 @@ def location_matches_config(
     last_reason = f"location {loc!r} does not match configured {cfg_loc!r}"
     for seg in segments:
         if _REMOTE_RE.search(seg):
-            ok, reason = _match_remote_segment(seg, cfg_loc, cfg_tokens)
+            ok, reason = _match_remote_segment(seg, cfg_loc, cfg_tokens, allow_network)
         else:
-            ok, reason = _match_single_location(seg, cfg_loc, cfg_tokens)
+            ok, reason = _match_single_location(seg, cfg_loc, cfg_tokens, allow_network)
         if ok:
             return True, "ok"
         last_reason = reason
@@ -256,9 +339,26 @@ _REGIONS: dict[str, set[str]] = {
 }
 
 
-@lru_cache(maxsize=512)
-def _country_code(query: str) -> str | None:
-    """ISO country code for a place name: local aliases first, then Nominatim."""
+def _country_code(query: str, allow_network: bool = True) -> str | None:
+    """ISO country code for a place name: local aliases, shared cache, then Nominatim."""
+    alias = _country_alias(query)
+    if alias is not None:
+        return alias
+    q = (query or "").strip()
+    if not q:
+        return None
+    cached = _cache_get("cc", q)
+    if cached is not _UNKNOWN:
+        return cached
+    if not allow_network:
+        return None
+    val = _country_code_network(q)
+    _cache_set("cc", q, val)
+    return val
+
+
+def _country_alias(query: str) -> str | None:
+    """Country code from the local alias table only (no network)."""
     q = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", (query or "").lower())).strip()
     if not q:
         return None
@@ -273,6 +373,11 @@ def _country_code(query: str) -> str | None:
     for part in reversed(parts):
         if part in _COUNTRY_ALIASES:
             return _COUNTRY_ALIASES[part]
+    return None
+
+
+@lru_cache(maxsize=512)
+def _country_code_network(query: str) -> str | None:
     try:
         resp = httpx.get(
             "https://nominatim.openstreetmap.org/search",
@@ -288,7 +393,9 @@ def _country_code(query: str) -> str | None:
     return None
 
 
-def _match_remote_segment(seg: str, cfg_loc: str, cfg_tokens: list[str]) -> tuple[bool, str]:
+def _match_remote_segment(
+    seg: str, cfg_loc: str, cfg_tokens: list[str], allow_network: bool = True
+) -> tuple[bool, str]:
     rest = _REMOTE_FILLER_RE.sub(" ", seg)
     rest = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", rest)).strip().lower()
     if not rest or rest in _WORLDWIDE:
@@ -300,7 +407,7 @@ def _match_remote_segment(seg: str, cfg_loc: str, cfg_tokens: list[str]) -> tupl
             return True, "ok"
         return False, f"remote job limited to {rest.upper()}, outside {cfg_loc!r}"
 
-    job_cc = _country_code(rest)
+    job_cc = _country_code(rest, allow_network=allow_network)
     if job_cc and user_cc:
         # Same country (e.g. "Remote - India", "Remote - Mumbai" for a Bengaluru user) is fine.
         if job_cc == user_cc:

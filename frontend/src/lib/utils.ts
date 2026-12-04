@@ -53,12 +53,21 @@ function _experienceToLevel(exp?: string | null): string {
   return "other";
 }
 
+// Levels a title states outright beat a years range (mirrors backend
+// resolve_level): "Senior Software Engineer, 2-6 years" is Senior, not Junior.
+const EXPLICIT_TITLE_LEVELS = new Set(["intern", "senior", "lead", "principal", "director", "manager"]);
+
 export function detectLevel(title?: string | null, experience?: string | null): string {
-  // Experience range is more reliable than title keywords — prefer it when available
+  const fromTitle = _titleLevel(title);
+  if (EXPLICIT_TITLE_LEVELS.has(fromTitle)) return fromTitle;
   if (experience) {
     const fromExp = _experienceToLevel(experience);
     if (fromExp !== "other") return fromExp;
   }
+  return fromTitle;
+}
+
+function _titleLevel(title?: string | null): string {
   if (!title) return "other";
   // "Member of Technical Staff" — "staff" is part of the role name, not a
   // seniority signal (mirrors backend detect_level). Normalise to "mts".

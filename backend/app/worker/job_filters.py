@@ -702,6 +702,24 @@ def _allowed_levels(cfg_experience_levels: list[str], cfg_job_types: list[str] |
     return allowed
 
 
+# Levels a title states outright. They beat a years range: "Senior Software
+# Engineer … 2-6 years" is a senior role, but "2-6 years" alone maps to junior
+# (minimum years), so senior jobs reached junior searches labelled "Junior".
+EXPLICIT_TITLE_LEVELS = frozenset({"intern", "senior", "lead", "principal", "director", "manager"})
+
+
+def resolve_level(title: str | None, experience: str | None) -> str:
+    """One level for a job: explicit title level, then years, then other title signals."""
+    title_level = detect_level(title) if title else "other"
+    if title_level in EXPLICIT_TITLE_LEVELS:
+        return title_level
+    if experience:
+        from_years = experience_to_level(experience)
+        if from_years != "other":
+            return from_years
+    return title_level
+
+
 def _check_experience_level(
     enriched_experience: str | None,
     cfg,
@@ -726,6 +744,14 @@ def _check_experience_level(
         return True, "ok"
 
     allowed = _allowed_levels(exp_levels, getattr(cfg, "job_types", None))
+
+    # Source 0: a level the title states outright wins over any years range.
+    if job_title:
+        stated = detect_level(job_title)
+        if stated in EXPLICIT_TITLE_LEVELS:
+            if stated not in allowed:
+                return False, f"title {job_title!r} states level {stated!r}, not in config {exp_levels}"
+            return True, "ok"
 
     # Source 1: enriched years from detail page
     if enriched_experience:

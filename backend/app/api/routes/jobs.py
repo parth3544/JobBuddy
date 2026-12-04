@@ -336,9 +336,9 @@ async def save_search_config(
 
     if search_changed and cfg.keywords:
         try:
-            from app.worker.tasks import search_all_platforms_task, mark_search_active
+            from app.services.search_flags import mark_search_active
             mark_search_active(str(current_user.id))
-            search_all_platforms_task.delay(str(current_user.id))
+            _send("search_all_platforms_task", str(current_user.id))
         except Exception:
             pass  # Best-effort: config save still succeeds if Celery/Redis is offline
 
@@ -501,8 +501,11 @@ async def _load_queue_rows(
             def _filter_by_cfg(items):
                 kept = set()
                 for j in items:
+                    # allow_network=False: never geocode job places while the user
+                    # waits (12 s after a restart); see location_matcher's cache note.
                     if (cfg.location or cfg.remote_only) and not location_matches_config(
-                        j.location, cfg.location, remote_only=bool(cfg.remote_only)
+                        j.location, cfg.location, remote_only=bool(cfg.remote_only),
+                        allow_network=False,
                     )[0]:
                         continue
                     if cfg.experience_levels and not _check_experience_level(
@@ -564,9 +567,17 @@ _CONFIG_LEVEL_MAP: dict[str, set[str]] = {
 
 
 def _job_level(j: QueuedJob) -> str:
-    """Stored level, else experience range, else title words (same order as the UI used)."""
-    from app.worker.job_filters import detect_level, experience_to_level
+    """
+    Level shown for a job: a level the title states outright ("Senior …") first,
+    then the stored level, then the years range, then other title words.
+    The title check comes before the stored value because jobs saved before the
+    resolve_level fix carry "junior" for senior titles with a "2-6 years" range.
+    """
+    from app.worker.job_filters import EXPLICIT_TITLE_LEVELS, detect_level, experience_to_level
 
+    stated = detect_level(j.job_title or "")
+    if stated in EXPLICIT_TITLE_LEVELS:
+        return stated
     if j.job_level:
         return j.job_level
     if j.experience_years:
@@ -1121,10 +1132,9 @@ async def trigger_cloud_auto_apply(
             detail="Daily apply limit reached. The job stays queued for the next run.",
         )
 
-    from app.worker.tasks import cloud_auto_apply_task
     mark_claimed(job)
     await db.commit()
-    task = cloud_auto_apply_task.delay(str(job.id), str(current_user.id))
+    task = _send("cloud_auto_apply_task", str(job.id), str(current_user.id))
     return {"status": "applying", "id": job_id, "task_id": task.id}
 
 
@@ -1135,7 +1145,6 @@ async def trigger_cloud_auto_apply_bulk(
     db: AsyncSession = Depends(get_db),
 ):
     """Trigger server-side headless AI Auto-Apply for multiple selected jobs."""
-    from app.worker.tasks import cloud_auto_apply_task
 
     parsed_ids: list[uuid.UUID] = []
     for raw in body.ids[:25]:
@@ -1168,7 +1177,7 @@ async def trigger_cloud_auto_apply_bulk(
     await db.commit()
 
     for jid in dispatched:
-        cloud_auto_apply_task.delay(jid, str(current_user.id))
+        _send("cloud_auto_apply_task", jid, str(current_user.id))
 
     return {
         "dispatched": len(dispatched),
@@ -1397,7 +1406,7 @@ async def get_search_status(
     db: AsyncSession = Depends(get_db),
 ):
     """Return live background search & enrichment status for the current user."""
-    from app.worker.tasks import is_search_active
+    from app.services.search_flags import is_search_active
 
     cfg_res = await db.execute(
         select(JobSearchConfig).where(JobSearchConfig.user_id == current_user.id)
@@ -1423,6 +1432,16 @@ async def get_search_status(
         "platforms": (cfg.platforms or ["linkedin"]) if cfg else [],
         "enabled": bool(cfg.enabled) if cfg else False,
     }
+
+
+def _send(task_name: str, *args, **kwargs):
+    """
+    Queue a worker task by name. Importing app.worker.tasks here loaded every
+    scraper into the web process (slow first request, more memory on 512 MB).
+    task_routes in celery_app still pick the right queue.
+    """
+    from app.worker.celery_app import celery_app
+    return celery_app.send_task(f"app.worker.tasks.{task_name}", args=list(args), kwargs=kwargs)
 
 
 SEARCH_COOLDOWN_MIN = 10
@@ -1454,7 +1473,7 @@ async def trigger_search(
     if not cfg.keywords:
         raise HTTPException(status_code=400, detail="Search config has no keywords.")
 
-    from app.worker.tasks import search_all_platforms_task, mark_search_active, is_search_active
+    from app.services.search_flags import mark_search_active, is_search_active
 
     # Do not scrape the same boards again and again. Found jobs are saved, so
     # a second search minutes later only adds load (and LinkedIn 429s).
@@ -1474,7 +1493,7 @@ async def trigger_search(
         )
 
     mark_search_active(str(current_user.id))
-    task = search_all_platforms_task.delay(str(current_user.id))
+    task = _send("search_all_platforms_task", str(current_user.id))
     platforms = cfg.platforms or ["linkedin"]
 
     return {
@@ -1510,8 +1529,7 @@ async def scan_career_pages(
     if not cfg.keywords:
         raise HTTPException(status_code=400, detail="Add search keywords so we know which roles to look for.")
 
-    from app.worker.tasks import scan_career_pages_task
-    task = scan_career_pages_task.delay(str(current_user.id), category=category)
+    task = _send("scan_career_pages_task", str(current_user.id), category=category)
 
     return {
         "task_id": task.id,
@@ -1544,7 +1562,7 @@ async def scan_post_sources(
         raise HTTPException(status_code=400, detail="Add search keywords first.")
 
     # Each post scan spends ~10 SerpAPI calls per keyword: allow one per 30 min.
-    from app.worker.tasks import scan_post_sources_task, _redis_client
+    from app.services.search_flags import redis_client as _redis_client
     cooldown_key = f"jobbuddy:posts_scanned:{current_user.id}"
     try:
         r = _redis_client()
@@ -1559,7 +1577,7 @@ async def scan_post_sources(
         raise
     except Exception:
         pass  # Redis down: do not block the scan
-    task = scan_post_sources_task.delay(str(current_user.id))
+    task = _send("scan_post_sources_task", str(current_user.id))
 
     from app.models.profile import LLMSettings
     llm_res = await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))

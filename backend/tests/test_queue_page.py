@@ -34,9 +34,13 @@ def test_job_type_from_title_when_unset():
     assert jobs_mod._job_type(_job(job_title="Software Engineer")) == "full-time"
 
 
-def test_job_level_prefers_stored_then_experience_then_title():
-    assert jobs_mod._job_level(_job(job_level="senior", job_title="Intern")) == "senior"
-    assert jobs_mod._job_level(_job(experience_years="1-2 years", job_title="Senior Engineer")) == "junior"
+def test_job_level_title_stated_level_first_then_stored_then_years():
+    # A level the title states wins: this exact case was shown as "Junior".
+    assert jobs_mod._job_level(_job(experience_years="1-2 years", job_title="Senior Engineer")) == "senior"
+    assert jobs_mod._job_level(_job(job_level="junior", job_title="Senior Engineer")) == "senior"
+    # No stated level: stored value, then years, then title words.
+    assert jobs_mod._job_level(_job(job_level="mid", job_title="Software Engineer")) == "mid"
+    assert jobs_mod._job_level(_job(experience_years="1-2 years", job_title="Software Engineer")) == "junior"
     assert jobs_mod._job_level(_job(job_title="Senior Backend Engineer")) == "senior"
 
 

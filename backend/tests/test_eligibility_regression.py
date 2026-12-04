@@ -73,3 +73,18 @@ def test_preferred_experience_does_not_hard_reject_entry_candidate():
         cfg_keywords=["Software Developer"],
     )
     assert res.eligibility == "ELIGIBLE"
+
+
+def test_senior_title_beats_junior_years_range():
+    """Regression: 'Senior Software Engineer … 2-6 years' passed a junior/mid
+    search and was labelled Junior, because years were checked before the title."""
+    from types import SimpleNamespace
+    from app.worker.job_filters import _check_experience_level, resolve_level
+
+    title = "Senior Software Engineer( Senior FDE) - Customer Engineering"
+    assert resolve_level(title, "2-6 years") == "senior"
+    ok, reason = _check_experience_level("2-6 years", SimpleNamespace(experience_levels=["junior", "mid"]), title)
+    assert not ok and "senior" in reason
+    assert _check_experience_level("2-6 years", SimpleNamespace(experience_levels=["senior"]), title)[0]
+    # No stated level in the title: the years still decide.
+    assert resolve_level("Software Engineer", "2-6 years") == "junior"

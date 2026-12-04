@@ -47,6 +47,7 @@ from app.worker.job_filters import (
     experience_to_level,
 )
 from app.worker.location_matcher import location_matches_config
+from app.worker.job_filters import resolve_level
 from app.config import settings
 from app.services.autopilot_policy import (
     HOLD_PREFIX,
@@ -441,45 +442,15 @@ def _scrape_platform(platform: str, cfg, db) -> list:
 # parallel instead of sequentially.  search_all_platforms_task is now just a
 # coordinator that dispatches and returns immediately.
 
-# Long enough to cover a full career-page scan (66+ sites, some via Playwright).
-# The key is deleted as soon as the last task finishes; the TTL only matters
-# when a worker dies mid-search.
-_SEARCH_ACTIVE_TTL_SEC = 900
-
-
-def _redis_client():
-    import redis
-    return redis.Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=1.5)
-
-
-def mark_search_active(user_id: str, count: int = 1) -> None:
-    try:
-        r = _redis_client()
-        key = f"jobbuddy:searching:{user_id}"
-        r.set(key, max(1, count), ex=_SEARCH_ACTIVE_TTL_SEC)
-    except Exception:
-        pass
-
-
-def decrement_search_active(user_id: str) -> None:
-    try:
-        r = _redis_client()
-        key = f"jobbuddy:searching:{user_id}"
-        if r.exists(key):
-            remaining = r.decr(key)
-            if remaining <= 0:
-                r.delete(key)
-    except Exception:
-        pass
-
-
-def is_search_active(user_id: str) -> bool:
-    try:
-        r = _redis_client()
-        val = r.get(f"jobbuddy:searching:{user_id}")
-        return bool(val and int(val) > 0)
-    except Exception:
-        return False
+# Flag helpers live in app/services/search_flags.py so the API can use them
+# without importing this module. Re-exported here for existing callers.
+from app.services.search_flags import (  # noqa: E402
+    SEARCH_ACTIVE_TTL_SEC as _SEARCH_ACTIVE_TTL_SEC,
+    decrement_search_active,
+    is_search_active,
+    mark_search_active,
+    redis_client as _redis_client,
+)
 
 
 def _filter_runnable_platforms(platforms: list[str], db, user_id) -> tuple[list[str], list[str]]:
@@ -1049,9 +1020,9 @@ def enrich_queued_job_task(self, job_id: str, user_id: str) -> dict:
             if enriched.get("experience"):
                 raw_exp = enriched["experience"][:100]
                 job.experience_years = raw_exp
-                job.job_level = experience_to_level(raw_exp)
+                job.job_level = resolve_level(job.job_title, raw_exp)
             elif job.experience_years and not job.job_level:
-                job.job_level = experience_to_level(job.experience_years)
+                job.job_level = resolve_level(job.job_title, job.experience_years)
             if enriched.get("job_type"):
                 job.job_type = enriched["job_type"]
             if enriched.get("description"):
@@ -2525,11 +2496,8 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
                         continue
 
                     # Level for display/filtering: years data first, title signal fallback
-                    job_level = experience_to_level(experience_str) if experience_str else None
-                    if not job_level or job_level == "other":
-                        title_lvl = detect_level(title)
-                        if title_lvl != "other":
-                            job_level = title_lvl
+                    from app.worker.job_filters import resolve_level
+                    job_level = resolve_level(title, experience_str)
                     job_fp = _job_fingerprint(title, company, enriched_location or job.get("location") or "")
                     posted_at = _parse_posted_at(job.get("posted_at"))
                     # Some boards keep postings "open" for years (a 2018 Unacademy
