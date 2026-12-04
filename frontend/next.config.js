@@ -1,9 +1,15 @@
 /** @type {import('next').NextConfig} */
-const backendUrl = (
+const rawBackendUrl =
   process.env.BACKEND_URL ||
   process.env.NEXT_PUBLIC_API_URL ||
-  "http://localhost:8000"
-).replace(/\/+$/, "");
+  "http://localhost:8000";
+
+let backendUrl = rawBackendUrl.replace(/\/+$/, "");
+try {
+  backendUrl = new URL(rawBackendUrl).origin;
+} catch {
+  // Keep raw fallback if URL parsing fails
+}
 
 const nextConfig = {
   // Prevents Next.js from stripping trailing slashes before the rewrite fires,
