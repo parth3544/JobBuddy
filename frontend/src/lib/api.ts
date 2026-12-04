@@ -390,7 +390,48 @@ async function parseErrorMessage(res: Response): Promise<string> {
   return message;
 }
 
+const _preloadCache = new Map<string, { data: unknown; expiresAt: number }>();
+const _PRELOAD_TTL_MS = 10_000;
+
+export function clearApiPreloadCache() {
+  _preloadCache.clear();
+}
+
+export function preloadAppData() {
+  if (typeof window === "undefined" || !localStorage.getItem("auth_token")) return;
+  const targets = [
+    "/jobs/config",
+    "/jobs/search-status",
+    "/jobs/queue/page?limit=50&offset=0&sort=match&match_config_location=true",
+    "/jobs/blocked-fields",
+    "/jobs/queue/stats",
+    "/profile/",
+    "/settings/llm",
+    "/history?limit=100&offset=0",
+  ];
+  void Promise.allSettled(
+    targets.map(async (path) => {
+      const data = await fetch(`${BASE}${path}`, {
+        headers: { "Content-Type": "application/json", ...authHeader() },
+      }).then((r) => (r.ok ? r.json() : null));
+      if (data !== null) {
+        _preloadCache.set(path, { data, expiresAt: Date.now() + _PRELOAD_TTL_MS });
+      }
+    })
+  );
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method || "GET").toUpperCase();
+  if (method !== "GET") {
+    _preloadCache.clear();
+  } else if (typeof window !== "undefined" && localStorage.getItem("auth_token")) {
+    const cached = _preloadCache.get(path);
+    if (cached && cached.expiresAt > Date.now()) {
+      _preloadCache.delete(path);
+      return cached.data as T;
+    }
+  }
   const res = await fetch(`${BASE}${path}`, {
     ...init,
     headers: {

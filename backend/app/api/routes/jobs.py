@@ -414,7 +414,11 @@ async def _load_queue_rows(
     """
     import asyncio
     from sqlalchemy.orm import defer
+    from app.database import AsyncSessionLocal
+    from app.models.application import Application
+    from app.models.profile import UserProfile
     from app.worker.location_matcher import location_matches_config
+    from app.worker.queue_utils import canonical_url
 
     q = select(QueuedJob).where(QueuedJob.user_id == user.id)
     if status:
@@ -422,24 +426,34 @@ async def _load_queue_rows(
     elif not include_pending:
         q = q.where(QueuedJob.status != "pending_enrichment")
     if not need_description:
-        # Loaded separately below, only for jobs the config filter has not seen.
         q = q.options(defer(QueuedJob.description))
-    # Highest-priority jobs first (priority_score includes skill overlap and
-    # freshness), newest posting as tiebreak — the copilot consumes from the
-    # front of this list.
     q = q.order_by(desc(QueuedJob.priority_score), desc(_freshness_col()))
     if limit is not None:
         q = q.limit(limit)
-    jobs = list((await db.execute(q)).scalars().all())
 
-    # Deduplicate on read by canonical URL and (normalized title, company)
-    # and exclude jobs already submitted in applications so duplicates never reappear.
-    from app.models.application import Application
-    from app.worker.queue_utils import canonical_url
+    async def _fetch_jobs():
+        return list((await db.execute(q)).scalars().all())
 
-    applied_rows = (
-        await db.execute(select(Application.job_url).where(Application.user_id == user.id))
-    ).scalars().all()
+    async def _fetch_applied():
+        async with AsyncSessionLocal() as s:
+            return (await s.execute(select(Application.job_url).where(Application.user_id == user.id))).scalars().all()
+
+    async def _fetch_cfg():
+        async with AsyncSessionLocal() as s:
+            return (await s.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == user.id))).scalar_one_or_none()
+
+    async def _fetch_prof():
+        if not match_config_location:
+            return None
+        async with AsyncSessionLocal() as s:
+            return (await s.execute(select(UserProfile).where(UserProfile.user_id == user.id))).scalar_one_or_none()
+
+    jobs, applied_rows, cfg, prof = await asyncio.gather(
+        _fetch_jobs(),
+        _fetch_applied(),
+        _fetch_cfg(),
+        _fetch_prof(),
+    )
     applied_urls = {canonical_url(u) for u in applied_rows if u}
 
     seen_urls: set[str] = set()
@@ -461,20 +475,12 @@ async def _load_queue_rows(
         deduped_jobs.append(j)
     jobs = deduped_jobs
 
-    cfg = (
-        await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == user.id))
-    ).scalar_one_or_none()
-
     if match_config_location and cfg:
-        from app.models.profile import UserProfile
         from app.worker.job_filters import (
             _check_experience_level,
             _check_degree_eligibility,
             extract_user_degree_rank,
         )
-        prof = (
-            await db.execute(select(UserProfile).where(UserProfile.user_id == user.id))
-        ).scalar_one_or_none()
         user_deg_rank = extract_user_degree_rank(prof)
 
         # The config filter (geo matching + degree regex over full descriptions)
@@ -1434,24 +1440,33 @@ async def get_search_status(
     db: AsyncSession = Depends(get_db),
 ):
     """Return live background search & enrichment status for the current user."""
+    import asyncio
+    from app.database import AsyncSessionLocal
     from app.services.search_flags import is_search_active
 
-    cfg_res = await db.execute(
-        select(JobSearchConfig).where(JobSearchConfig.user_id == current_user.id)
-    )
-    cfg = cfg_res.scalar_one_or_none()
+    async def _fetch_cfg():
+        return (
+            await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == current_user.id))
+        ).scalar_one_or_none()
 
-    rows = (
-        await db.execute(
-            select(QueuedJob.status, func.count(QueuedJob.id))
-            .where(QueuedJob.user_id == current_user.id)
-            .where(QueuedJob.status.in_(["queued", "pending_enrichment"]))
-            .group_by(QueuedJob.status)
-        )
-    ).all()
+    async def _fetch_counts():
+        async with AsyncSessionLocal() as s:
+            return (
+                await s.execute(
+                    select(QueuedJob.status, func.count(QueuedJob.id))
+                    .where(QueuedJob.user_id == current_user.id)
+                    .where(QueuedJob.status.in_(["queued", "pending_enrichment"]))
+                    .group_by(QueuedJob.status)
+                )
+            ).all()
+
+    cfg, rows, searching = await asyncio.gather(
+        _fetch_cfg(),
+        _fetch_counts(),
+        asyncio.to_thread(is_search_active, str(current_user.id)),
+    )
     counts = {status: cnt for status, cnt in rows}
 
-    searching = is_search_active(str(current_user.id))
     return {
         "searching": searching,
         "pending_enrichment": counts.get("pending_enrichment", 0),
