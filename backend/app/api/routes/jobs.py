@@ -412,6 +412,7 @@ async def _load_queue_rows(
     degree check needs it (match_config_location). Before this, every Jobs page
     load pulled and serialized every description: ~2.5 MB for 500 jobs.
     """
+    import asyncio
     from sqlalchemy.orm import defer
     from app.models.application import Application
     from app.models.profile import UserProfile
