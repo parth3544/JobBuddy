@@ -6,8 +6,10 @@ from app.config import settings
 engine = create_async_engine(
     settings.database_url,
     echo=False,
-    pool_size=20,
-    max_overflow=30,
+    pool_size=5,
+    max_overflow=3,
+    pool_timeout=15,
+    pool_recycle=300,
     pool_pre_ping=True,
 )
 

@@ -412,9 +412,7 @@ async def _load_queue_rows(
     degree check needs it (match_config_location). Before this, every Jobs page
     load pulled and serialized every description: ~2.5 MB for 500 jobs.
     """
-    import asyncio
     from sqlalchemy.orm import defer
-    from app.database import AsyncSessionLocal
     from app.models.application import Application
     from app.models.profile import UserProfile
     from app.worker.location_matcher import location_matches_config
@@ -431,28 +429,17 @@ async def _load_queue_rows(
     if limit is not None:
         q = q.limit(limit)
 
-    async def _fetch_jobs():
-        return list((await db.execute(q)).scalars().all())
-
-    async def _fetch_applied():
-        async with AsyncSessionLocal() as s:
-            return (await s.execute(select(Application.job_url).where(Application.user_id == user.id))).scalars().all()
-
-    async def _fetch_cfg():
-        async with AsyncSessionLocal() as s:
-            return (await s.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == user.id))).scalar_one_or_none()
-
-    async def _fetch_prof():
-        if not match_config_location:
-            return None
-        async with AsyncSessionLocal() as s:
-            return (await s.execute(select(UserProfile).where(UserProfile.user_id == user.id))).scalar_one_or_none()
-
-    jobs, applied_rows, cfg, prof = await asyncio.gather(
-        _fetch_jobs(),
-        _fetch_applied(),
-        _fetch_cfg(),
-        _fetch_prof(),
+    jobs = list((await db.execute(q)).scalars().all())
+    applied_rows = (
+        await db.execute(select(Application.job_url).where(Application.user_id == user.id))
+    ).scalars().all()
+    cfg = (
+        await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == user.id))
+    ).scalar_one_or_none()
+    prof = (
+        (await db.execute(select(UserProfile).where(UserProfile.user_id == user.id))).scalar_one_or_none()
+        if match_config_location
+        else None
     )
     applied_urls = {canonical_url(u) for u in applied_rows if u}
 
@@ -1441,28 +1428,24 @@ async def get_search_status(
 ):
     """Return live background search & enrichment status for the current user."""
     import asyncio
-    from app.database import AsyncSessionLocal
     from app.services.search_flags import is_search_active
 
-    async def _fetch_cfg():
-        return (
+    async def _fetch_db():
+        cfg_row = (
             await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == current_user.id))
         ).scalar_one_or_none()
+        count_rows = (
+            await db.execute(
+                select(QueuedJob.status, func.count(QueuedJob.id))
+                .where(QueuedJob.user_id == current_user.id)
+                .where(QueuedJob.status.in_(["queued", "pending_enrichment"]))
+                .group_by(QueuedJob.status)
+            )
+        ).all()
+        return cfg_row, count_rows
 
-    async def _fetch_counts():
-        async with AsyncSessionLocal() as s:
-            return (
-                await s.execute(
-                    select(QueuedJob.status, func.count(QueuedJob.id))
-                    .where(QueuedJob.user_id == current_user.id)
-                    .where(QueuedJob.status.in_(["queued", "pending_enrichment"]))
-                    .group_by(QueuedJob.status)
-                )
-            ).all()
-
-    cfg, rows, searching = await asyncio.gather(
-        _fetch_cfg(),
-        _fetch_counts(),
+    (cfg, rows), searching = await asyncio.gather(
+        _fetch_db(),
         asyncio.to_thread(is_search_active, str(current_user.id)),
     )
     counts = {status: cnt for status, cnt in rows}

@@ -78,8 +78,10 @@ _SYNC_DB_URL = settings.database_url.replace(
 _engine = create_engine(
     _SYNC_DB_URL,
     pool_pre_ping=True,
-    pool_size=5,
-    max_overflow=10,
+    pool_size=2,
+    max_overflow=2,
+    pool_timeout=15,
+    pool_recycle=300,
 )
 
 
