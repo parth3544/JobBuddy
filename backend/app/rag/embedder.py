@@ -21,13 +21,34 @@ re-insert fresh ones, without touching the Q&A entries.
 """
 from __future__ import annotations
 
+import os
+import socket
+
 import chromadb
 
 from app.config import settings
 
+_PERSISTENT_CLIENT = None
 
-def _get_client() -> chromadb.HttpClient:
-    return chromadb.HttpClient(host=settings.chroma_host, port=settings.chroma_port)
+
+def _get_client():
+    """Return HttpClient when a remote Chroma server is reachable, else embedded PersistentClient."""
+    global _PERSISTENT_CLIENT
+    host = (settings.chroma_host or "").strip()
+    use_local = host in ("", "local", "embedded")
+    if not use_local and os.environ.get("RENDER", "").lower() in ("1", "true", "yes") and host == "chromadb":
+        use_local = True
+    if not use_local:
+        try:
+            socket.getaddrinfo(host, settings.chroma_port, type=socket.SOCK_STREAM)
+            return chromadb.HttpClient(host=host, port=settings.chroma_port)
+        except OSError:
+            use_local = True
+
+    if _PERSISTENT_CLIENT is None:
+        persist_dir = os.environ.get("CHROMA_PERSIST_DIR", "/tmp/chroma_data")
+        _PERSISTENT_CLIENT = chromadb.PersistentClient(path=persist_dir)
+    return _PERSISTENT_CLIENT
 
 
 def _collection_name(user_id: str) -> str:

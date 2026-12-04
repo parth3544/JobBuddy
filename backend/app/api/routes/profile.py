@@ -41,9 +41,20 @@ async def _get_llm_settings(user_id, db: AsyncSession) -> LLMSettings | None:
     return result.scalar_one_or_none()
 
 
+def _resolve_embedding_creds(llm: LLMSettings | None) -> tuple[str, str] | None:
+    """Return (provider, api_key) from user LLMSettings or server Gemini fallback."""
+    if llm and llm.provider in {"gemini", "openai"} and llm.encrypted_api_key:
+        return llm.provider, decrypt(llm.encrypted_api_key)
+    from app.config import settings
+    server_keys = settings.get_gemini_api_keys()
+    if server_keys:
+        return "gemini", server_keys[0]
+    return None
+
+
 def _embed_resume_bg(user_id: str, chunks: list[str], provider: str, api_key: str):
     embedder.delete_source(user_id, "resume")
-    embedder.store_chunks(user_id, chunks, "resume", provider, api_key)
+    return embedder.store_chunks(user_id, chunks, "resume", provider, api_key)
 
 
 def _embed_qa_bg(user_id: str, qa_id: str, question: str, answer: str, provider: str, api_key: str):
@@ -169,16 +180,21 @@ async def upload_resume(
     if parsed.github_url and not profile.github_url:
         suggestions["github_url"] = parsed.github_url
 
-    # Background embedding
+    # Embed resume chunks (with server Gemini fallback if user key not set yet)
+    import asyncio as _asyncio
     llm = await _get_llm_settings(current_user.id, db)
     embedding_status = "skipped — configure a LLM API key in Settings first"
-    if llm and llm.provider in {"gemini", "openai"}:
+    creds = _resolve_embedding_creds(llm)
+    if creds:
+        provider, api_key = creds
         chunks = chunk_text(raw_text)
-        api_key = decrypt(llm.encrypted_api_key)
-        background_tasks.add_task(
-            _embed_resume_bg, str(current_user.id), chunks, llm.provider, api_key
-        )
-        embedding_status = f"queued ({len(chunks)} chunks via {llm.provider})"
+        try:
+            stored = await _asyncio.to_thread(
+                _embed_resume_bg, str(current_user.id), chunks, provider, api_key
+            )
+            embedding_status = f"indexed ({stored} chunks via {provider})"
+        except Exception as exc:
+            embedding_status = f"failed ({type(exc).__name__}) — click Refresh resume index to retry"
 
     # Auto-set search config from resume (Gemini -> server fallback -> deterministic)
     generated_cfg = await generate_search_config_from_resume(raw_text, llm_settings=llm)
@@ -341,23 +357,24 @@ async def delete_overleaf_template(
 
 @router.post("/resume/reindex")
 async def reindex_resume(
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Re-embed the already-uploaded resume text. Useful after changing LLM provider."""
+    import asyncio as _asyncio
     profile = await _get_profile_or_404(current_user.id, db)
     if not profile.resume_text:
         raise HTTPException(status_code=400, detail="No resume uploaded yet")
     llm = await _get_llm_settings(current_user.id, db)
-    if not llm or llm.provider not in {"gemini", "openai"}:
+    creds = _resolve_embedding_creds(llm)
+    if not creds:
         raise HTTPException(status_code=400, detail="Configure a LLM API key in Settings first")
+    provider, api_key = creds
     chunks = chunk_text(profile.resume_text)
-    api_key = decrypt(llm.encrypted_api_key)
-    background_tasks.add_task(
-        _embed_resume_bg, str(current_user.id), chunks, llm.provider, api_key
+    stored = await _asyncio.to_thread(
+        _embed_resume_bg, str(current_user.id), chunks, provider, api_key
     )
-    return {"message": f"Reindex queued ({len(chunks)} chunks)"}
+    return {"message": f"Indexed {stored} chunks via {provider}"}
 
 
 # ─── Q&A Pairs ────────────────────────────────────────────────────────────────

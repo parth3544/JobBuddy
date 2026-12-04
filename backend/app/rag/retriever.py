@@ -46,7 +46,8 @@ def retrieve(
 
     `source_filter` narrows results to a specific source tag (e.g. "resume").
     """
-    client = chromadb.HttpClient(host=settings.chroma_host, port=settings.chroma_port)
+    from app.rag.embedder import _get_client
+    client = _get_client()
 
     try:
         collection = client.get_collection(_collection_name(user_id))
