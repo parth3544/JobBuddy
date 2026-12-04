@@ -34,6 +34,13 @@ export function QueuePanel() {
 
   useEffect(() => { loadQueue(); }, [loadQueue]);
 
+  const hasApplying = jobs.some((j) => j.status === "applying");
+  useEffect(() => {
+    if (!hasApplying) return;
+    const t = setInterval(loadQueue, 3000);
+    return () => clearInterval(t);
+  }, [hasApplying, loadQueue]);
+
   function toggleSelect(id: string) {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -304,6 +311,11 @@ export function QueuePanel() {
                       )}
                       {!job.easy_apply && <span className="text-xs text-orange-600 font-normal">External form</span>}
                     </div>
+                    {job.status === "applying" && job.error_message && (
+                      <p className="text-[11px] text-indigo-600 mt-1 truncate" title={job.error_message}>
+                        {job.error_message}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-gray-600 max-w-[140px] truncate">{job.company_name ?? "—"}</td>
                   <td className="px-4 py-3 text-gray-500 text-xs">{job.salary_text ?? "—"}</td>
@@ -356,7 +368,13 @@ export function QueuePanel() {
                         </div>
                       )}
                       {job.error_message && (
-                        <p className="text-xs text-red-600 mt-2">Error: {job.error_message}</p>
+                        job.status === "applying" ? (
+                          <p className="text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 rounded px-2.5 py-1.5 mt-2 font-medium">
+                            Live step: {job.error_message}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-red-600 mt-2">Error: {job.error_message}</p>
+                        )
                       )}
                       {!job.description_snippet && !job.blocked_fields && !job.error_message && (
                         <p className="text-xs text-gray-400 mt-2 italic">No additional details.</p>

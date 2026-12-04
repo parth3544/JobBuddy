@@ -1322,6 +1322,7 @@ async def _run_cloud_apply(
     job_url: str,
     fields_answers: list[dict],
     resume_pdf_path: str | None = None,
+    on_step=None,
 ) -> tuple[str, str]:
     """
     Fill and submit a web application form headlessly with Playwright.
@@ -1648,12 +1649,24 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
             description_snippet=job.description_snippet,
         )
 
+    def _log_step(msg: str) -> None:
+        logger.info("[Auto-Apply] job=%s | %s", queued_job_id, msg)
+        try:
+            with _sync_session() as sdb:
+                j = sdb.get(QueuedJob, queued_job_id)
+                if j and j.status == "applying":
+                    j.error_message = msg[:500]
+                    sdb.commit()
+        except Exception:
+            pass
+
     scored: dict = {}
 
     async def _prepare_and_submit():
         from app.services.resume_tailor import select_best_resume_for_apply
 
         if needs_match_score:
+            _log_step("[1/6] Scoring job match")
             # Autopilot never applies to an unrated job. Rate it now (one LLM
             # call); if that fails, hand the job to the user instead of guessing.
             from app.services.job_match import score_job_match
@@ -1666,6 +1679,7 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
             if low:
                 return "held", [], low, [], []
 
+        _log_step("[1/6] Selecting best resume")
         chosen = await select_best_resume_for_apply(
             saved_resumes=saved_resumes,
             base_resume_text=base_resume_text,
@@ -1687,6 +1701,7 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
                 structured_data=profile.structured_data,
             )
 
+        _log_step(f"[2/6] Loading application page: {job_url[:80]}")
         page_res = await fetch_page_async(job_url)
         if not page_res.ok:
             return (
@@ -1707,9 +1722,11 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
                 [],
             )
 
+        _log_step("[3/6] Extracting form fields")
         target_url = job_url
         fields = extract_form_fields(page_res.html)
         if not fields:
+            _log_step("[3/6] Checking external ATS portal for form fields")
             try:
                 target_url, resolved_html = await _resolve_apply_portal(job_url)
                 fields = extract_form_fields(resolved_html)
@@ -1725,6 +1742,7 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
                 [],
             )
 
+        _log_step(f"[4/6] Answering {len(fields)} form fields via Profile/Q&A/AI")
         answers, new_qa_pairs = await answer_form_fields(
             user_id=str(user_id),
             fields=fields,
@@ -1790,6 +1808,7 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
         import os
         import tempfile
 
+        _log_step("[5/6] Generating resume PDF & opening form to fill")
         resume_pdf_path: str | None = None
         resume_txt = (chosen.get("resume_text") or base_resume_text or "").strip()
         if resume_txt:
@@ -1798,7 +1817,10 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
                 resume_pdf_path = tf.name
 
         try:
-            submit_status, detail = await _run_cloud_apply(target_url, answers, resume_pdf_path=resume_pdf_path)
+            _log_step(f"[6/6] Filling {len(answers)} fields & submitting on {target_url[:60]}")
+            submit_status, detail = await _run_cloud_apply(
+                target_url, answers, resume_pdf_path=resume_pdf_path, on_step=_log_step
+            )
         finally:
             if resume_pdf_path and os.path.exists(resume_pdf_path):
                 try:
