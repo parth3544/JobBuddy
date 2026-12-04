@@ -7,6 +7,7 @@ from app.database import get_db
 from app.limiter import limiter
 from app.models.user import User
 from app.models.profile import UserProfile, LLMSettings
+from app.models.job_search import JobSearchConfig
 from app.services.auth import hash_password, verify_password, create_access_token
 
 router = APIRouter()
@@ -15,6 +16,11 @@ router = APIRouter()
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+    full_name: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=50)
+    location: str | None = Field(default=None, max_length=255)
+    linkedin_url: str | None = Field(default=None, max_length=500)
+    target_role: str | None = Field(default=None, max_length=255)
 
 
 class LoginRequest(BaseModel):
@@ -38,8 +44,32 @@ async def register(request: Request, body: RegisterRequest, db: AsyncSession = D
     db.add(user)
     await db.flush()  # get user.id before commit
 
-    # Create empty profile for the user
-    db.add(UserProfile(user_id=user.id))
+    clean_name = (body.full_name or "").strip() or None
+    clean_phone = (body.phone or "").strip() or None
+    clean_loc = (body.location or "").strip() or None
+    clean_linkedin = (body.linkedin_url or "").strip() or None
+    clean_role = (body.target_role or "").strip() or None
+
+    db.add(
+        UserProfile(
+            user_id=user.id,
+            full_name=clean_name,
+            phone=clean_phone,
+            location=clean_loc,
+            linkedin_url=clean_linkedin,
+        )
+    )
+    if clean_role or clean_loc:
+        db.add(
+            JobSearchConfig(
+                user_id=user.id,
+                keywords=[clean_role] if clean_role else [],
+                location=clean_loc,
+                enabled=False,
+                auto_pilot_enabled=False,
+                platforms=["linkedin"],
+            )
+        )
     await db.commit()
 
     return TokenResponse(access_token=create_access_token(str(user.id)))

@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: jobbuddy-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    dockerCommand: >
+      sh -c "python -c '
+      import asyncio
+      from sqlalchemy import inspect
+      from app.database import engine, Base
+      import app.models
+      async def init():
+          async with engine.begin() as conn:
+              has_users = await conn.run_sync(lambda c: inspect(c).has_table(\"users\"))
+              if not has_users:
+                  await conn.run_sync(Base.metadata.create_all)
+      asyncio.run(init())
+      ' && alembic stamp head || alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"
+    envVars:
+      - key: DEBUG
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

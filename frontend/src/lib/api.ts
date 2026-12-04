@@ -361,10 +361,20 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ email, password }),
       }),
-    register: (email: string, password: string) =>
+    register: (
+      email: string,
+      password: string,
+      details?: {
+        full_name?: string;
+        phone?: string;
+        location?: string;
+        linkedin_url?: string;
+        target_role?: string;
+      }
+    ) =>
       request<{ access_token: string }>("/auth/register", {
         method: "POST",
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, ...details }),
       }),
   },
 
