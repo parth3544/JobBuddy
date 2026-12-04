@@ -231,14 +231,14 @@ export function QueuePanel() {
           placeholder="Search title, company, location…"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          className="flex-1 border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="flex-1 min-w-0 border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
         {searchQuery && <button onClick={() => setSearchQuery("")} className="text-xs text-blue-600 hover:underline">Clear</button>}
         <span className="text-xs text-gray-400">{visibleJobs.length} of {jobs.length} jobs</span>
       </div>
 
       {/* Job table */}
-      <div className="bg-white rounded-2xl border border-gray-200 overflow-x-auto">
+      <div className="bg-white rounded-panel border border-gray-200 overflow-x-auto">
         <table className="w-full text-sm min-w-[640px]">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>

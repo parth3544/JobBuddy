@@ -50,14 +50,14 @@ export default function LoginPage() {
         </div>
 
         {/* Segmented Mode Toggle */}
-        <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#F2ECE1] mb-6">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-panel bg-surface-2 mb-6">
           <button
             type="button"
             onClick={() => { setMode("login"); setError(""); }}
-            className={`py-2 rounded-xl text-xs font-semibold transition-all ${
+            className={`py-2 rounded-control text-xs font-semibold transition-all ${
               mode === "login"
-                ? "bg-[#FFFDF9] text-[#1E1B2E] shadow-sm"
-                : "text-[#57536E] hover:text-[#1E1B2E]"
+                ? "bg-surface text-ink shadow-sm"
+                : "text-ink-2 hover:text-ink"
             }`}
           >
             Sign In
@@ -65,10 +65,10 @@ export default function LoginPage() {
           <button
             type="button"
             onClick={() => { setMode("register"); setError(""); }}
-            className={`py-2 rounded-xl text-xs font-semibold transition-all ${
+            className={`py-2 rounded-control text-xs font-semibold transition-all ${
               mode === "register"
-                ? "bg-[#FFFDF9] text-[#1E1B2E] shadow-sm"
-                : "text-[#57536E] hover:text-[#1E1B2E]"
+                ? "bg-surface text-ink shadow-sm"
+                : "text-ink-2 hover:text-ink"
             }`}
           >
             Create Account
@@ -79,7 +79,7 @@ export default function LoginPage() {
           {mode === "register" && (
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[#57536E] mb-1.5">
+                <label className="block text-xs font-semibold text-ink-2 mb-1.5">
                   Full Name
                 </label>
                 <input
@@ -88,13 +88,13 @@ export default function LoginPage() {
                   onChange={(e) => setFullName(e.target.value)}
                   required
                   autoFocus
-                  className="w-full bg-[#FFFDF9] border border-[#D4CBB3] rounded-xl px-3.5 py-2.5 text-sm text-[#1E1B2E] focus:outline-none focus:border-[#4F46E5]"
+                  className="w-full bg-surface border border-line-2 rounded-control px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:border-fern"
                   placeholder="Parth Bajaj"
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#57536E] mb-1.5">
+                  <label className="block text-xs font-semibold text-ink-2 mb-1.5">
                     Target City
                   </label>
                   <input
@@ -102,12 +102,12 @@ export default function LoginPage() {
                     value={location}
                     onChange={(e) => setLocation(e.target.value)}
                     required
-                    className="w-full bg-[#FFFDF9] border border-[#D4CBB3] rounded-xl px-3.5 py-2.5 text-sm text-[#1E1B2E] focus:outline-none focus:border-[#4F46E5]"
+                    className="w-full bg-surface border border-line-2 rounded-control px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:border-fern"
                     placeholder="Gurugram, India"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#57536E] mb-1.5">
+                  <label className="block text-xs font-semibold text-ink-2 mb-1.5">
                     Target Role
                   </label>
                   <input
@@ -115,33 +115,33 @@ export default function LoginPage() {
                     value={targetRole}
                     onChange={(e) => setTargetRole(e.target.value)}
                     required
-                    className="w-full bg-[#FFFDF9] border border-[#D4CBB3] rounded-xl px-3.5 py-2.5 text-sm text-[#1E1B2E] focus:outline-none focus:border-[#4F46E5]"
+                    className="w-full bg-surface border border-line-2 rounded-control px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:border-fern"
                     placeholder="Software Engineer"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#57536E] mb-1.5">
-                    Phone <span className="normal-case font-normal text-[#7E7994]">(optional)</span>
+                  <label className="block text-xs font-semibold text-ink-2 mb-1.5">
+                    Phone <span className="normal-case font-normal text-muted">(optional)</span>
                   </label>
                   <input
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    className="w-full bg-[#FFFDF9] border border-[#D4CBB3] rounded-xl px-3.5 py-2.5 text-sm text-[#1E1B2E] focus:outline-none focus:border-[#4F46E5]"
+                    className="w-full bg-surface border border-line-2 rounded-control px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:border-fern"
                     placeholder="+91 98765 43210"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#57536E] mb-1.5">
-                    LinkedIn URL <span className="normal-case font-normal text-[#7E7994]">(optional)</span>
+                  <label className="block text-xs font-semibold text-ink-2 mb-1.5">
+                    LinkedIn URL <span className="normal-case font-normal text-muted">(optional)</span>
                   </label>
                   <input
                     type="url"
                     value={linkedinUrl}
                     onChange={(e) => setLinkedinUrl(e.target.value)}
-                    className="w-full bg-[#FFFDF9] border border-[#D4CBB3] rounded-xl px-3.5 py-2.5 text-sm text-[#1E1B2E] focus:outline-none focus:border-[#4F46E5]"
+                    className="w-full bg-surface border border-line-2 rounded-control px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:border-fern"
                     placeholder="https://linkedin.com/in/..."
                   />
                 </div>
@@ -150,7 +150,7 @@ export default function LoginPage() {
           )}
 
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#57536E] mb-1.5">
+            <label className="block text-xs font-semibold text-ink-2 mb-1.5">
               Email
             </label>
             <input
@@ -159,12 +159,12 @@ export default function LoginPage() {
               onChange={(e) => setEmail(e.target.value)}
               required
               autoFocus={mode === "login"}
-              className="w-full bg-[#FFFDF9] border border-[#D4CBB3] rounded-xl px-3.5 py-2.5 text-sm text-[#1E1B2E] focus:outline-none focus:border-[#4F46E5]"
+              className="w-full bg-surface border border-line-2 rounded-control px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:border-fern"
               placeholder="you@example.com"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[#57536E] mb-1.5">
+            <label className="block text-xs font-semibold text-ink-2 mb-1.5">
               Password
             </label>
             <input
@@ -173,13 +173,13 @@ export default function LoginPage() {
               onChange={(e) => setPassword(e.target.value)}
               required
               minLength={8}
-              className="w-full bg-[#FFFDF9] border border-[#D4CBB3] rounded-xl px-3.5 py-2.5 text-sm text-[#1E1B2E] focus:outline-none focus:border-[#4F46E5]"
+              className="w-full bg-surface border border-line-2 rounded-control px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:border-fern"
               placeholder="••••••••"
             />
           </div>
 
           {error && (
-            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
+            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-control px-3.5 py-2.5">
               {error}
             </p>
           )}
@@ -187,7 +187,7 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-[#4F46E5] text-white rounded-xl py-2.5 text-sm font-semibold hover:bg-[#4338CA] disabled:opacity-50 shadow-sm transition-all"
+            className="w-full bg-fern text-white rounded-control py-2.5 text-sm font-semibold hover:bg-fern-hover disabled:opacity-50 shadow-sm transition-all"
           >
             {loading
               ? "Please wait..."
@@ -197,10 +197,10 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-5 pt-4 border-t border-[#E6DFCE] flex items-center justify-center gap-4 text-[11px] text-[#7E7994]">
-          <a href="/privacy" className="hover:text-[#1E1B2E] hover:underline">Privacy Policy</a>
+        <div className="mt-5 pt-4 border-t border-line flex items-center justify-center gap-4 text-[11px] text-muted">
+          <a href="/privacy" className="hover:text-ink hover:underline">Privacy Policy</a>
           <span>·</span>
-          <a href="/terms" className="hover:text-[#1E1B2E] hover:underline">Terms of Service</a>
+          <a href="/terms" className="hover:text-ink hover:underline">Terms of Service</a>
         </div>
       </div>
     </div>

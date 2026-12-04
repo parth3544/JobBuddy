@@ -8,12 +8,12 @@ interface SectionCardProps {
 
 export function SectionCard({ title, description, children, className = "", action }: SectionCardProps) {
   return (
-    <section className={`bento-card rounded-2xl p-6 mb-6 ${className}`}>
-      <div className={`flex items-start justify-between gap-4 ${description ? "mb-1" : "mb-4"}`}>
-        <h2 className="font-display text-base font-semibold text-[#1E1B2E]">{title}</h2>
+    <section className={`panel p-5 sm:p-6 mb-6 ${className}`}>
+      <div className={`flex flex-wrap items-start justify-between gap-3 ${description ? "mb-1" : "mb-4"}`}>
+        <h2 className="font-display text-lg font-semibold text-ink">{title}</h2>
         {action}
       </div>
-      {description && <p className="text-sm text-[#57536E] mb-4">{description}</p>}
+      {description && <p className="text-sm text-muted mb-5 max-w-[70ch]">{description}</p>}
       {children}
     </section>
   );

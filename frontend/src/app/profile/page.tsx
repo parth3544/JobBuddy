@@ -373,7 +373,7 @@ function ResumeSection({ onParsed }: { onParsed: (result: ResumeUploadResult) =>
       <AlertMessage msg={error ? { type: "err", text: error } : null} className="mb-2" />
 
       {pdfUrl && (
-        <div className="mt-4 mb-4 border border-gray-200 rounded-xl overflow-hidden bg-gray-50">
+        <div className="mt-4 mb-4 border border-gray-200 rounded-control overflow-hidden bg-gray-50">
           <div className="flex items-center justify-between px-3 py-2 bg-white border-b border-gray-200 text-xs">
             <span className="font-semibold text-gray-700">Uploaded Resume PDF</span>
             <div className="flex items-center gap-3">
@@ -693,7 +693,7 @@ function QAModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-lg mx-4 p-6" onClick={(e) => e.stopPropagation()}>
+      <div className="bg-white rounded-control shadow-xl w-full max-w-lg mx-4 p-6" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-5">
           <h3 className="font-semibold text-gray-900">{isEdit ? "Edit Q&A Pair" : "Add Q&A Pair"}</h3>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl leading-none">x</button>
@@ -1060,7 +1060,7 @@ function SavedResumesSection({
 
   return (
     <SectionCard title="Role-Specific Resumes & Selection Mode">
-      <div className="mb-5 rounded-xl border border-gray-200 bg-gray-50 p-4">
+      <div className="mb-5 rounded-control border border-gray-200 bg-gray-50 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm font-semibold text-gray-900">Resume Selection Mode</p>
@@ -1153,7 +1153,7 @@ function SavedResumesSection({
       )}
 
       {savedPdfUrl && (
-        <div className="mb-5 border border-gray-200 rounded-xl overflow-hidden bg-gray-50">
+        <div className="mb-5 border border-gray-200 rounded-control overflow-hidden bg-gray-50">
           <div className="flex items-center justify-between px-3 py-2 bg-white border-b border-gray-200 text-xs">
             <span className="font-semibold text-gray-700">{savedPdfLabel} — PDF</span>
             <div className="flex items-center gap-3">
@@ -1180,7 +1180,7 @@ function SavedResumesSection({
       )}
 
       <form onSubmit={handleAddResume} className="space-y-3 border-t border-gray-100 pt-4">
-        <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+        <p className="text-xs font-semibold text-gray-500">
           Add Saved Resume (e.g. Python Developer)
         </p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1230,7 +1230,7 @@ function SavedResumesSection({
 
       {resumes.length > 0 && (
         <form onSubmit={handleTestRanking} className="mt-5 space-y-2 border-t border-gray-100 pt-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+          <p className="text-xs font-semibold text-gray-500">
             Preview Internal Ranking for a Job
           </p>
           <input

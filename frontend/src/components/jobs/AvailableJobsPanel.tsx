@@ -11,6 +11,9 @@ import { filterAvailableJobs, sortAvailableJobs, primaryCity, wordMatchScore, to
 import { useViewedJobs } from "@/hooks/useViewedJobs";
 import { MatchButton } from "@/components/jobs/MatchButton";
 
+// Must match HOLD_PREFIX in backend/app/services/autopilot_policy.py
+const AUTOPILOT_HOLD_PREFIX = "Autopilot held: ";
+
 // ─── Available Jobs panel ─────────────────────────────────────────────────────
 
 export function AvailableJobsPanel() {
@@ -226,6 +229,12 @@ export function AvailableJobsPanel() {
     else setSelected((p) => { const n = new Set(p); paginated.forEach((j) => n.add(j.id)); return n; });
   }
 
+  function deferredNote(deferred?: number) {
+    return deferred && deferred > 0
+      ? ` Daily apply limit reached: ${deferred} job(s) stay queued for the next run.`
+      : "";
+  }
+
   async function autoApplyOne(jobId: string) {
     setApplyingIds((prev) => new Set(prev).add(jobId));
     setApplyNotice(null);
@@ -260,7 +269,7 @@ export function AvailableJobsPanel() {
       if (cloudIds.length === 0) {
         setApplyNotice({
           type: "err",
-          text: "Selected jobs require signing in on the job site — click Open & Assist on each job.",
+          text: "Selected jobs require signing in on the job site — click Open and fill on each job.",
         });
         return;
       }
@@ -268,8 +277,8 @@ export function AvailableJobsPanel() {
       const dispatchedSet = new Set(res.ids);
       setJobs((prev) => prev.filter((j) => !dispatchedSet.has(j.id)));
       setSelected(new Set());
-      const extra = copilotCount > 0 ? ` (${copilotCount} login-site job(s) skipped — use Open & Assist)` : "";
-      setApplyNotice({ type: "ok", text: `Started background auto-apply for ${res.dispatched} job(s).${extra}` });
+      const extra = copilotCount > 0 ? ` (${copilotCount} login-site job(s) skipped. Use Open and fill on those.)` : "";
+      setApplyNotice({ type: "ok", text: `Started background auto-apply for ${res.dispatched} job(s).${extra}${deferredNote(res.deferred)}` });
     } catch (err) {
       setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Bulk auto-apply failed." });
     } finally {
@@ -455,7 +464,7 @@ export function AvailableJobsPanel() {
     <div>
       {/* Live background search status banner */}
       {isSearchingOrEnriching && searchStatus && (
-        <div className="flex items-center justify-between gap-3 mb-3 px-3.5 py-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-800">
+        <div className="flex items-center justify-between gap-3 mb-3 px-3.5 py-2.5 bg-indigo-50 border border-indigo-200 rounded-control text-xs text-indigo-800">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-indigo-600 animate-pulse" />
             <span>
@@ -476,8 +485,8 @@ export function AvailableJobsPanel() {
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-3 border-b border-gray-100">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {[
-            { value: "queued", label: "To Apply" },
-            { value: "applying", label: "In Progress" },
+            { value: "queued", label: "To apply" },
+            { value: "applying", label: "In progress" },
             { value: "done", label: "Applied" },
             { value: "paused", label: "Paused" },
             { value: "failed", label: "Failed" },
@@ -487,10 +496,10 @@ export function AvailableJobsPanel() {
               key={label}
               type="button"
               onClick={() => setStatusFilter(value)}
-              className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+              className={`h-9 px-3.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors border ${
                 statusFilter === value
-                  ? "bg-[#4F46E5] text-white"
-                  : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                  ? "bg-ink text-white border-ink"
+                  : "bg-surface text-ink-2 border-line hover:border-line-2"
               }`}
             >
               {label}
@@ -499,7 +508,7 @@ export function AvailableJobsPanel() {
         </div>
 
         <Button size="sm" onClick={handleScanAll} loading={scanningAll} loadingText="Scanning…">
-          Scan All Jobs
+          Search now
         </Button>
       </div>
 
@@ -510,15 +519,17 @@ export function AvailableJobsPanel() {
           placeholder="Search jobs, companies, skills…"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          className="flex-1 min-w-0 border border-gray-300 rounded-xl px-3.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
+          aria-label="Search jobs"
+          className="flex-1 min-w-0 h-11 border border-line-2 rounded-control px-3.5 text-sm bg-surface"
         />
         <button
           type="button"
           onClick={() => setShowFilters((s) => !s)}
-          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold whitespace-nowrap transition-colors ${
+          aria-expanded={showFilters}
+          className={`inline-flex items-center gap-1.5 h-11 px-3.5 rounded-control border text-sm font-semibold whitespace-nowrap transition-colors ${
             showFilters || activeFilterCount > 0
-              ? "bg-indigo-50 border-indigo-300 text-[#4F46E5]"
-              : "bg-white border-gray-300 text-gray-700 hover:bg-gray-50"
+              ? "bg-fern-soft border-fern/40 text-fern-hover"
+              : "bg-surface border-line-2 text-ink hover:bg-surface-2"
           }`}
         >
           <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
@@ -528,15 +539,18 @@ export function AvailableJobsPanel() {
           type="button"
           onClick={load}
           title="Refresh jobs"
-          className="px-2.5 py-2 text-xs text-gray-500 hover:text-[#4F46E5] border border-gray-300 bg-white rounded-xl"
+          aria-label="Refresh jobs"
+          className="h-11 w-11 inline-flex items-center justify-center text-ink-2 hover:text-fern border border-line-2 bg-surface rounded-control"
         >
-          ↺
+          <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <path d="M16 10a6 6 0 1 1-1.8-4.3M16 4v3.5h-3.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       </div>
 
       {/* Collapsible filter & utility drawer (progressive disclosure) */}
       {showFilters && (
-        <div className="mb-4 p-3.5 bg-gray-50/90 border border-gray-200 rounded-xl space-y-3">
+        <div className="mb-4 p-3.5 bg-gray-50/90 border border-gray-200 rounded-control space-y-3">
           {cfg && (configLevels.length > 0 || configJobTypes.length > 0 || configKeywords.length > 0) && (
             <div className="flex items-center gap-2 flex-wrap text-xs text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1.5">
               <span className="font-medium">Active config:</span>
@@ -633,31 +647,33 @@ export function AvailableJobsPanel() {
       )}
 
       {selected.size > 0 && (
-        <div className="sticky bottom-2 z-20 shadow-md sm:static sm:shadow-none flex flex-wrap items-center gap-2 sm:gap-3 bg-indigo-50 border border-indigo-200 rounded-lg px-4 py-2.5 mb-3">
-          <span className="text-sm font-medium text-indigo-950">{selected.size} selected</span>
-          <button onClick={autoApplySelected} disabled={working}
-            className="px-3 py-1 bg-[#4F46E5] text-white text-xs font-semibold rounded-lg hover:bg-[#4338CA] disabled:opacity-50">
-            {working ? "…" : "Auto-Apply Selected"}
+        <div className="sticky bottom-[calc(var(--tabbar-h)+env(safe-area-inset-bottom)+0.5rem)] md:bottom-4 z-30 shadow-lg flex flex-wrap items-center gap-2 bg-ink text-white rounded-panel px-4 py-3 mb-3">
+          <span className="text-sm font-semibold mr-auto">{selected.size} selected</span>
+          <button onClick={() => setSelected(new Set())} className="h-9 px-3 text-sm font-medium text-white/80 hover:text-white">
+            Clear
           </button>
           <button onClick={deleteSelected} disabled={working}
-            className="px-3 py-1 bg-red-600 text-white text-xs rounded-lg hover:bg-red-700 disabled:opacity-50">
-            {working ? "…" : "Remove selected"}
+            className="h-9 px-3 rounded-control border border-white/30 text-sm font-semibold hover:bg-white/10 disabled:opacity-50">
+            {working ? "…" : "Remove"}
           </button>
-          <button onClick={() => setSelected(new Set())} className="ml-auto text-xs text-indigo-700 hover:underline">Deselect all</button>
+          <button onClick={autoApplySelected} disabled={working}
+            className="h-9 px-4 rounded-control bg-fern text-white text-sm font-semibold hover:bg-fern-hover disabled:opacity-50">
+            {working ? "…" : "Auto-apply"}
+          </button>
         </div>
       )}
 
       {loading && <p className="text-gray-400 text-sm py-6">Loading…</p>}
       {!loading && visible.length === 0 && (
         <p className="text-gray-400 text-sm py-6">
-          {jobs.length > 0 ? "No jobs match your filters." : "No jobs discovered yet. Trigger a search or scan career pages."}
+          {jobs.length > 0 ? "No jobs match these filters. Clear the search or reset the filters." : "No jobs yet. Click Search now, or choose what to look for in Search settings."}
         </p>
       )}
 
       <div className="divide-y divide-gray-100">
         {visible.length > 0 && (
           <>
-            <div className="sm:hidden flex items-center justify-between gap-2 py-2 px-1 text-xs">
+            <div className="flex items-center justify-between gap-2 py-2.5 px-1 text-sm">
               <label className="inline-flex items-center gap-2 font-medium text-gray-700">
                 <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} className="rounded border-gray-300" />
                 <span>Select all ({paginated.length})</span>
@@ -675,25 +691,17 @@ export function AvailableJobsPanel() {
                     const dispatchedSet = new Set(res.ids);
                     setJobs((prev) => prev.filter((j) => !dispatchedSet.has(j.id)));
                     setSelected(new Set());
-                    setApplyNotice({ type: "ok", text: `Started cloud auto-apply for ${res.dispatched} job(s). Check Apply Queue or Needs Answer.` });
+                    setApplyNotice({ type: "ok", text: `Started cloud auto-apply for ${res.dispatched} job(s). Check Apply Queue or Needs Answer.${deferredNote(res.deferred)}` });
                   } catch (err) {
                     setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Apply all failed." });
                   } finally {
                     setWorking(false);
                   }
                 }}
-                className="px-2.5 py-1 rounded-lg bg-[#4F46E5] text-white font-semibold disabled:opacity-50"
+                className="h-9 px-3 rounded-control bg-fern text-white text-sm font-semibold hover:bg-fern-hover disabled:opacity-50"
               >
-                {working ? "Starting…" : "Apply All in Autopilot"}
+                {working ? "Starting…" : `Auto-apply these ${paginated.length}`}
               </button>
-            </div>
-            <div className="hidden sm:flex items-center gap-3 py-2 px-1 text-xs font-medium text-gray-500 uppercase tracking-wide">
-              <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} className="rounded border-gray-300" />
-              <span className="flex-1">Job / Salary</span>
-              <span className="w-28">Company</span>
-              <span className="w-20">Level</span>
-              <span className="w-36 text-right">Match / Apply</span>
-              <span className="w-6" />
             </div>
           </>
         )}
@@ -704,123 +712,156 @@ export function AvailableJobsPanel() {
           const isApplying = applyingIds.has(job.id);
           const topSkills  = (job.skills ?? []).slice(0, 6);
 
+          const heldNote = job.error_message?.startsWith(AUTOPILOT_HOLD_PREFIX)
+            ? job.error_message.slice(AUTOPILOT_HOLD_PREFIX.length)
+            : null;
+
           return (
-            <div key={job.id}
-              className={`flex flex-wrap sm:flex-nowrap items-start gap-2.5 sm:gap-3 py-3 px-1 rounded hover:bg-gray-50 ${isSelected ? "bg-indigo-50/50" : isViewed ? "opacity-75" : ""}`}>
-              <input type="checkbox" checked={isSelected} onChange={() => toggleSelect(job.id)}
-                className="rounded border-gray-300 flex-shrink-0 mt-1" />
-              <div className="flex-1 min-w-0">
-                <a href={job.job_url} target="_blank" rel="noopener noreferrer"
+            <div
+              key={job.id}
+              className={`grid grid-cols-[auto_1fr_auto] sm:grid-cols-[auto_1fr_auto_auto] gap-x-3 gap-y-3 py-4 px-1 ${
+                isSelected ? "bg-fern-soft/40" : ""
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={isSelected}
+                onChange={() => toggleSelect(job.id)}
+                aria-label={`Select ${job.job_title ?? "job"}`}
+                className="h-4 w-4 mt-1 rounded border-gray-300"
+              />
+
+              {/* What the job is */}
+              <div className="min-w-0">
+                <a
+                  href={job.job_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   onClick={() => markViewed(job.id)}
-                  className={`font-medium text-sm hover:text-blue-600 hover:underline truncate block ${isViewed ? "text-gray-400" : "text-gray-900"}`}>
-                  {!isViewed && <span className="inline-block w-2 h-2 bg-blue-500 rounded-full mr-1.5 align-middle"></span>}
-                  {job.job_title ?? "Unknown Title"}
+                  className={`block font-semibold text-[15px] leading-snug hover:text-fern hover:underline underline-offset-2 line-clamp-2 ${
+                    isViewed ? "text-muted" : "text-ink"
+                  }`}
+                >
+                  {!isViewed && (
+                    <span className="inline-block w-2 h-2 bg-fern rounded-full mr-2 align-middle" aria-label="New" />
+                  )}
+                  {job.job_title ?? "Untitled role"}
                 </a>
-                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                  {job.location && <span className="text-xs text-gray-400">{job.location}</span>}
+                <p className="text-sm text-ink-2 mt-0.5 truncate">
+                  {job.company_name ?? "Unknown company"}
+                  {job.location && <span className="text-muted">{`, ${job.location}`}</span>}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
                   {job.salary_text && (
-                    <span className="text-xs font-medium text-green-700 bg-green-50 px-1.5 py-0 rounded">{job.salary_text}</span>
+                    <span className="text-sm font-semibold text-ink mr-1">{job.salary_text}</span>
+                  )}
+                  {level !== "other" && (
+                    <span className={`text-xs px-1.5 py-0.5 rounded-control font-medium ${LEVEL_COLORS[level]}`}>
+                      {LEVEL_LABELS[level]}
+                    </span>
                   )}
                   {job.experience_years && (
-                    <span className="text-xs text-blue-600 bg-blue-50 px-1.5 py-0 rounded">{job.experience_years}</span>
+                    <span className="text-xs px-1.5 py-0.5 rounded-control bg-surface-2 text-ink-2">{job.experience_years}</span>
                   )}
                   {job.job_type && (
-                    <span className="text-xs text-purple-600 bg-purple-50 px-1.5 py-0 rounded capitalize">{job.job_type}</span>
+                    <span className="text-xs px-1.5 py-0.5 rounded-control bg-surface-2 text-ink-2 capitalize">{job.job_type}</span>
                   )}
                   {job.status !== "queued" && <StatusBadge status={job.status} />}
                 </div>
                 {topSkills.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mt-1">
-                    {topSkills.map((skill) => (
-                      <span key={skill} className="text-xs bg-gray-100 text-gray-600 px-1.5 py-0 rounded border border-gray-200">
-                        {skill}
-                      </span>
-                    ))}
-                    {(job.skills?.length ?? 0) > 6 && (
-                      <span className="text-xs text-gray-400">+{(job.skills?.length ?? 0) - 6} more</span>
-                    )}
-                  </div>
+                  <p className="text-xs text-muted mt-2 line-clamp-1">
+                    {topSkills.join(", ")}
+                    {(job.skills?.length ?? 0) > 6 && ` and ${(job.skills?.length ?? 0) - 6} more`}
+                  </p>
                 )}
                 {job.match_reason && (
-                  <p className="text-xs text-gray-500 mt-1 italic leading-snug">{job.match_reason}</p>
+                  <p className="text-sm text-ink-2 mt-2 leading-snug max-w-[70ch]">{job.match_reason}</p>
+                )}
+                {heldNote && (
+                  <p className="text-sm text-marigold-ink bg-marigold-soft border-l-4 border-marigold rounded-control px-3 py-2 mt-2 leading-snug max-w-[70ch]">
+                    <span className="font-semibold">Needs you:</span> {heldNote}
+                  </p>
                 )}
               </div>
-              <span className="w-full sm:w-28 text-xs sm:text-sm text-gray-600 truncate flex-shrink-0 pl-6 sm:pl-0">{job.company_name ?? "—"}</span>
-              <span className={`w-auto sm:w-20 inline-flex px-2 py-0.5 rounded text-xs font-medium flex-shrink-0 ml-6 sm:ml-0 ${LEVEL_COLORS[level]}`}>
-                {LEVEL_LABELS[level]}
-              </span>
-              <div className="flex-shrink-0 w-full sm:w-36 flex flex-row sm:flex-col items-center sm:items-end justify-between sm:justify-start gap-1.5 pl-6 sm:pl-0">
-                {job.match_verdict ? (
-                  <span className={`text-xs px-2 py-0.5 rounded border font-medium ${VERDICT_STYLE[job.match_verdict] ?? "bg-gray-100 text-gray-600 border-gray-200"}`}>
-                    {VERDICT_LABEL[job.match_verdict] ?? job.match_verdict} {job.match_score}/5
-                  </span>
-                ) : (
-                  <>
-                    {configKeywords.length > 0 && (() => {
-                      const ws = Math.round(wordMatchScore(job.job_title, configKeywords) * 100);
-                      return ws > 0 ? <span className="text-xs text-gray-400">~{ws}% keyword</span> : null;
-                    })()}
-                    <MatchButton jobId={job.id} onResult={(result) => {
-                      setJobs((prev) => prev.map((j) =>
-                        j.id === job.id
-                          ? { ...j, match_score: result.score, match_reason: result.reason, match_verdict: result.verdict }
-                          : j
-                      ));
-                    }} />
-                  </>
-                )}
-                <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                  <button
-                    type="button"
-                    onClick={() => openTailorModal(job)}
-                    className="px-2 py-1 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs font-medium hover:bg-gray-50 whitespace-nowrap"
-                  >
-                    Tailor Resume
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openDraftModal(job)}
-                    className="px-2 py-1 rounded-lg border border-gray-300 bg-white text-gray-700 text-xs font-medium hover:bg-gray-50 whitespace-nowrap"
-                  >
-                    Draft Email
-                  </button>
-                  {job.status === "done" ? (
-                    <Link
-                      href="/history"
-                      className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100 whitespace-nowrap"
-                    >
-                      View filled →
-                    </Link>
-                  ) : job.status === "paused" || job.status === "failed" ? (
-                    <button
-                      type="button"
-                      onClick={() => api.jobs.retryJob(job.id).then(load).catch(() => {})}
-                      className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold hover:bg-amber-100 whitespace-nowrap"
-                    >
-                      Retry
-                    </button>
-                  ) : job.apply_mode === "copilot" ? (
-                    <button
-                      type="button"
-                      onClick={() => openAndAssist(job)}
-                      className="px-2.5 py-1 rounded-lg bg-[#EEF2FF] text-[#4F46E5] border border-[#C7D2FE] text-xs font-semibold hover:bg-[#E0E7FF] whitespace-nowrap"
-                    >
-                      Open &amp; Assist
-                    </button>
+
+              <button
+                type="button"
+                onClick={() => api.jobs.deleteJob(job.id).then(() => setJobs((p) => p.filter((j) => j.id !== job.id)))}
+                aria-label={`Remove ${job.job_title ?? "job"}`}
+                className="sm:order-last h-8 w-8 -mt-1 inline-flex items-center justify-center rounded-control text-muted hover:text-rose-700 hover:bg-rose-50"
+              >
+                <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M5 5l10 10M15 5L5 15" strokeLinecap="round" />
+                </svg>
+              </button>
+
+              {/* What you can do — below the details on phones, a right column on desktop */}
+              <div className="col-start-2 col-span-2 sm:col-start-auto sm:col-span-1 flex flex-col gap-2 sm:items-end sm:w-44">
+                <div className="flex items-center gap-2 sm:justify-end">
+                  {job.match_verdict ? (
+                    <span className={`text-xs px-2 py-0.5 rounded-control border font-semibold whitespace-nowrap ${VERDICT_STYLE[job.match_verdict] ?? "bg-surface-2 text-ink-2 border-line"}`}>
+                      {VERDICT_LABEL[job.match_verdict] ?? job.match_verdict} {job.match_score}/5
+                    </span>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => autoApplyOne(job.id)}
-                      disabled={isApplying}
-                      className="px-2.5 py-1 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-[#4338CA] disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {isApplying ? "Starting…" : "Auto-Apply"}
-                    </button>
+                    <>
+                      <MatchButton jobId={job.id} onResult={(result) => {
+                        setJobs((prev) => prev.map((j) =>
+                          j.id === job.id
+                            ? { ...j, match_score: result.score, match_reason: result.reason, match_verdict: result.verdict }
+                            : j
+                        ));
+                      }} />
+                      {configKeywords.length > 0 && (() => {
+                        const ws = Math.round(wordMatchScore(job.job_title, configKeywords) * 100);
+                        return ws > 0 ? <span className="text-xs text-muted">{ws}% keywords</span> : null;
+                      })()}
+                    </>
                   )}
                 </div>
+
+                {job.status === "done" ? (
+                  <Link
+                    href="/history"
+                    className="h-10 px-4 inline-flex items-center justify-center rounded-control bg-fern-soft text-fern-hover text-sm font-semibold hover:bg-fern-soft/70 sm:w-full"
+                  >
+                    See application
+                  </Link>
+                ) : job.status === "paused" || job.status === "failed" ? (
+                  <button
+                    type="button"
+                    onClick={() => api.jobs.retryJob(job.id).then(load).catch(() => {})}
+                    className="h-10 px-4 inline-flex items-center justify-center rounded-control bg-marigold-soft text-marigold-ink border border-marigold/50 text-sm font-semibold hover:bg-marigold-soft/70 sm:w-full"
+                  >
+                    Try again
+                  </button>
+                ) : job.apply_mode === "copilot" ? (
+                  <button
+                    type="button"
+                    onClick={() => openAndAssist(job)}
+                    className="h-10 px-4 inline-flex items-center justify-center rounded-control border border-fern text-fern-hover text-sm font-semibold hover:bg-fern-soft sm:w-full"
+                  >
+                    Open and fill
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => autoApplyOne(job.id)}
+                    disabled={isApplying}
+                    className="h-10 px-4 inline-flex items-center justify-center rounded-control bg-fern text-white text-sm font-semibold hover:bg-fern-hover disabled:opacity-50 sm:w-full"
+                  >
+                    {isApplying ? "Starting…" : "Auto-apply"}
+                  </button>
+                )}
+
+                <div className="flex items-center gap-4 sm:justify-end text-sm">
+                  <button type="button" onClick={() => openTailorModal(job)} className="font-medium text-ink-2 hover:text-fern underline-offset-4 hover:underline">
+                    Tailor resume
+                  </button>
+                  <button type="button" onClick={() => openDraftModal(job)} className="font-medium text-ink-2 hover:text-fern underline-offset-4 hover:underline">
+                    Draft email
+                  </button>
+                </div>
               </div>
-              <button onClick={() => api.jobs.deleteJob(job.id).then(() => setJobs((p) => p.filter((j) => j.id !== job.id)))}
-                className="w-6 text-gray-300 hover:text-red-500 text-lg leading-none flex-shrink-0 mt-0.5">✕</button>
             </div>
           );
         })}
@@ -872,10 +913,10 @@ export function AvailableJobsPanel() {
       {/* HR Email Draft Modal */}
       {draftModal && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-lg p-5 space-y-4">
+          <div className="bg-white rounded-panel border border-gray-200 shadow-xl w-full max-w-lg p-5 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="font-display font-semibold text-base text-[#1E1B2E]">
+                <h3 className="font-display font-semibold text-base text-ink">
                   Draft HR Email — {draftModal.jobTitle}
                 </h3>
                 {draftModal.companyName && (
@@ -949,7 +990,7 @@ export function AvailableJobsPanel() {
                     type="button"
                     onClick={saveDraftToGmail}
                     disabled={draftModal.saving || !draftModal.subject.trim() || !draftModal.body.trim()}
-                    className="px-4 py-1.5 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-[#4338CA] disabled:opacity-50"
+                    className="px-4 py-1.5 rounded-lg bg-fern text-white text-xs font-semibold hover:bg-fern-hover disabled:opacity-50"
                   >
                     {draftModal.saving ? "Saving…" : "Save to Gmail Drafts"}
                   </button>
@@ -963,10 +1004,10 @@ export function AvailableJobsPanel() {
       {/* Tailored Resume Modal */}
       {tailorModal && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-2xl p-5 space-y-4">
+          <div className="bg-white rounded-panel border border-gray-200 shadow-xl w-full max-w-2xl p-5 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="font-display font-semibold text-base text-[#1E1B2E]">
+                <h3 className="font-display font-semibold text-base text-ink">
                   Job-Specific Resume — {tailorModal.jobTitle}
                 </h3>
                 {tailorModal.companyName && (
@@ -1022,7 +1063,7 @@ export function AvailableJobsPanel() {
                         }
                       }}
                       className={`px-2.5 py-1 rounded-md text-xs font-medium ${
-                        tailorModal.activeTab === "pdf" ? "bg-white shadow-sm text-[#4F46E5]" : "text-gray-600"
+                        tailorModal.activeTab === "pdf" ? "bg-white shadow-sm text-fern" : "text-gray-600"
                       }`}
                     >
                       PDF Preview
@@ -1031,7 +1072,7 @@ export function AvailableJobsPanel() {
                       type="button"
                       onClick={() => setTailorModal((m) => (m ? { ...m, activeTab: "text" } : null))}
                       className={`px-2.5 py-1 rounded-md text-xs font-medium ${
-                        tailorModal.activeTab === "text" ? "bg-white shadow-sm text-[#4F46E5]" : "text-gray-600"
+                        tailorModal.activeTab === "text" ? "bg-white shadow-sm text-fern" : "text-gray-600"
                       }`}
                     >
                       Plain Text
@@ -1040,7 +1081,7 @@ export function AvailableJobsPanel() {
                       type="button"
                       onClick={() => setTailorModal((m) => (m ? { ...m, activeTab: "tex" } : null))}
                       className={`px-2.5 py-1 rounded-md text-xs font-medium ${
-                        tailorModal.activeTab === "tex" ? "bg-white shadow-sm text-[#4F46E5]" : "text-gray-600"
+                        tailorModal.activeTab === "tex" ? "bg-white shadow-sm text-fern" : "text-gray-600"
                       }`}
                     >
                       Overleaf .tex
@@ -1061,7 +1102,7 @@ export function AvailableJobsPanel() {
                           href={tailorModal.pdfPreviewUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-[#4F46E5] hover:underline font-medium"
+                          className="text-fern hover:underline font-medium"
                         >
                           Open in New Tab
                         </a>
@@ -1110,7 +1151,7 @@ export function AvailableJobsPanel() {
                       type="button"
                       onClick={downloadTailoredPdf}
                       disabled={tailorModal.downloadingPdf || (!tailorModal.tailoredTex.trim() && !tailorModal.tailoredText.trim())}
-                      className="px-3 py-1.5 rounded-lg bg-[#10B981] text-white text-xs font-semibold hover:bg-[#059669] disabled:opacity-50"
+                      className="px-3 py-1.5 rounded-lg bg-fern text-white text-xs font-semibold hover:bg-fern disabled:opacity-50"
                     >
                       {tailorModal.downloadingPdf ? "Generating PDF…" : "Download PDF"}
                     </button>
@@ -1135,7 +1176,7 @@ export function AvailableJobsPanel() {
                       type="button"
                       onClick={saveTailoredResume}
                       disabled={tailorModal.saving || !tailorModal.tailoredText.trim()}
-                      className="px-3 py-1.5 rounded-lg border border-[#4F46E5] text-[#4F46E5] text-xs font-semibold hover:bg-indigo-50 disabled:opacity-50"
+                      className="px-3 py-1.5 rounded-lg border border-fern text-fern text-xs font-semibold hover:bg-indigo-50 disabled:opacity-50"
                     >
                       {tailorModal.saving ? "Saving…" : "Save to My Resumes"}
                     </button>
@@ -1146,7 +1187,7 @@ export function AvailableJobsPanel() {
                         setTailorModal(null);
                         autoApplyOne(id);
                       }}
-                      className="px-4 py-1.5 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-[#4338CA]"
+                      className="px-4 py-1.5 rounded-lg bg-fern text-white text-xs font-semibold hover:bg-fern-hover"
                     >
                       Auto-Apply Now
                     </button>

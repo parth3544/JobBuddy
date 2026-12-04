@@ -1,42 +1,44 @@
-import type { Metadata } from "next";
-import { Plus_Jakarta_Sans, Outfit, JetBrains_Mono } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Bricolage_Grotesque, Public_Sans } from "next/font/google";
 import "./globals.css";
 import { AuthGuard } from "@/components/AuthGuard";
 import { NavBar } from "@/components/NavBar";
+import { AppMain } from "@/components/AppMain";
 
-const jakarta = Plus_Jakarta_Sans({
+// Public Sans: a plain, very legible face made for government forms — this app
+// lives inside application forms. Bricolage Grotesque gives headings a voice.
+const publicSans = Public_Sans({
   subsets: ["latin"],
   variable: "--font-sans",
   display: "swap",
 });
 
-const outfit = Outfit({
+const bricolage = Bricolage_Grotesque({
   subsets: ["latin"],
   variable: "--font-display",
   display: "swap",
 });
 
-const jetbrains = JetBrains_Mono({
-  subsets: ["latin"],
-  variable: "--font-mono",
-  display: "swap",
-});
-
 export const metadata: Metadata = {
-  title: "JobBuddy · AI Job Copilot",
-  description: "AI-powered job application copilot — you stay in control.",
+  title: "JobBuddy — your job hunt, mostly done for you",
+  description:
+    "JobBuddy finds matching jobs, applies where it is safe, and asks you only when it needs you.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#F2F4F0",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      className={`${jakarta.variable} ${outfit.variable} ${jetbrains.variable}`}
-    >
+    <html lang="en" className={`${publicSans.variable} ${bricolage.variable}`}>
       <body className="min-h-screen antialiased">
         <AuthGuard>
           <NavBar />
-          <main className="max-w-5xl mx-auto px-5 sm:px-6 py-8">{children}</main>
+          <AppMain>{children}</AppMain>
         </AuthGuard>
       </body>
     </html>

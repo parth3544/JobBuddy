@@ -8,17 +8,17 @@ export default function PrivacyPage() {
         <Link href="/">
           <JobBuddyLogo size="md" />
         </Link>
-        <Link href="/login" className="text-xs font-semibold text-[#4F46E5] hover:underline">
+        <Link href="/login" className="text-xs font-semibold text-fern hover:underline">
           Back to Sign In →
         </Link>
       </div>
 
-      <article className="bento-card rounded-3xl p-8 space-y-5 text-sm text-[#57536E] leading-relaxed">
-        <h1 className="font-display text-2xl font-bold text-[#1E1B2E]">Privacy Policy</h1>
-        <p className="text-xs text-[#7E7994]">Last updated: November 2026</p>
+      <article className="bento-card rounded-3xl p-8 space-y-5 text-sm text-ink-2 leading-relaxed">
+        <h1 className="font-display text-2xl font-bold text-ink">Privacy Policy</h1>
+        <p className="text-xs text-muted">Last updated: November 2026</p>
 
         <section className="space-y-2">
-          <h2 className="font-display text-base font-semibold text-[#1E1B2E]">1. Data We Collect</h2>
+          <h2 className="font-display text-base font-semibold text-ink">1. Data We Collect</h2>
           <p>
             JobBuddy stores your account email, hashed password, resume/profile information, saved Q&amp;A
             answers, job search preferences, and application history. Third-party API keys and platform
@@ -28,7 +28,7 @@ export default function PrivacyPage() {
         </section>
 
         <section className="space-y-2">
-          <h2 className="font-display text-base font-semibold text-[#1E1B2E]">2. How Data Is Isolated &amp; Used</h2>
+          <h2 className="font-display text-base font-semibold text-ink">2. How Data Is Isolated &amp; Used</h2>
           <p>
             Your profile, vector knowledge base, and encrypted credentials are strictly scoped to your
             account ID and are used solely to discover jobs, generate form answers via your configured
@@ -38,7 +38,7 @@ export default function PrivacyPage() {
         </section>
 
         <section className="space-y-2">
-          <h2 className="font-display text-base font-semibold text-[#1E1B2E]">3. Chrome Extension Permissions</h2>
+          <h2 className="font-display text-base font-semibold text-ink">3. Chrome Extension Permissions</h2>
           <p>
             The JobBuddy Chrome extension only reads and fills form fields on job application pages you
             visit or queue, communicating with your authenticated JobBuddy backend using your Bearer token.
@@ -46,7 +46,7 @@ export default function PrivacyPage() {
         </section>
 
         <section className="space-y-2">
-          <h2 className="font-display text-base font-semibold text-[#1E1B2E]">4. Data Deletion</h2>
+          <h2 className="font-display text-base font-semibold text-ink">4. Data Deletion</h2>
           <p>
             You can delete your uploaded resume knowledge base, Q&amp;A pairs, and saved API keys at any
             time from the Profile and Settings pages.

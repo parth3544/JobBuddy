@@ -135,6 +135,10 @@ export interface JobSearchConfig {
   // Auto-pilot
   auto_pilot_enabled: boolean;
   auto_submit_delay: number;
+  // Smart autopilot guardrails (backend/app/services/autopilot_policy.py)
+  autopilot_min_match_score?: number;      // 1-5
+  autopilot_allow_ai_answers?: boolean;
+  autopilot_company_cooldown_days?: number; // 0 = off
   // Platforms to auto-search
   platforms: string[];
   // How many days back each scraper looks for new postings
@@ -613,7 +617,13 @@ export const api = {
     autoApply: (id: string) =>
       request<{ status: string; id: string; task_id: string }>(`/jobs/queue/${id}/auto-apply`, { method: "POST" }),
     autoApplyBulk: (ids: string[]) =>
-      request<{ dispatched: number; ids: string[] }>(`/jobs/queue/auto-apply-bulk`, {
+      request<{
+        dispatched: number;
+        ids: string[];
+        deferred?: number;
+        deferred_ids?: string[];
+        remaining_today?: number;
+      }>(`/jobs/queue/auto-apply-bulk`, {
         method: "POST",
         body: JSON.stringify({ ids }),
       }),

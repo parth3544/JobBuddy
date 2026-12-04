@@ -65,6 +65,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
     salary_min: null, salary_currency: "USD", job_types: [], company_blacklist: [],
     career_page_urls: [], linkedin_post_sources: [], youtube_sources: [],
     auto_pilot_enabled: false, auto_submit_delay: 5,
+    autopilot_min_match_score: 4, autopilot_allow_ai_answers: false, autopilot_company_cooldown_days: 30,
     platforms: ["linkedin"],
     search_days: 7,
   };
@@ -282,19 +283,19 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
             })}
           </div>
           {(form.platforms?.includes("google") || form.platforms?.includes("indeed")) && !serpConfigured && (
-            <p className="text-xs text-amber-700 mt-3 p-2.5 bg-amber-50 border border-amber-200 rounded-xl">
+            <p className="text-xs text-amber-700 mt-3 p-2.5 bg-amber-50 border border-amber-200 rounded-control">
               Google Jobs and Indeed hit CAPTCHA/Cloudflare in background runs without a SerpAPI key and will be skipped automatically until configured.{" "}
               <Link href="/settings?tab=keys" className="underline font-medium">Configure SerpAPI in AI &amp; Keys</Link> or use the Chrome extension.
             </p>
           )}
           {form.platforms?.includes("acciojobs") && (
-            <p className="text-xs text-amber-700 mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-xl">
+            <p className="text-xs text-amber-700 mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-control">
               AccioJobs requires a session token for background search and is skipped automatically if none is saved.{" "}
               <Link href="/settings?tab=cookies" className="underline font-medium">Configure in Platform Cookies</Link>.
             </p>
           )}
           {form.platforms?.includes("wellfound") && !wellfoundConfigured && (
-            <p className="text-xs text-amber-700 mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-xl">
+            <p className="text-xs text-amber-700 mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-control">
               Wellfound requires a session cookie or Bearer token from your browser.{" "}
               <Link href="/settings?tab=cookies" className="underline font-medium">Configure it in Platform Cookies</Link>.
             </p>
@@ -339,7 +340,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
                     key={pkg.id}
                     type="button"
                     onClick={() => toggleCareerPackage(pkg.id)}
-                    className={`text-left p-3 rounded-xl border transition-colors ${
+                    className={`text-left p-3 rounded-control border transition-colors ${
                       active
                         ? "bg-indigo-50/70 border-indigo-400 text-indigo-950"
                         : "bg-white border-gray-200 text-gray-600 hover:border-gray-300"
@@ -358,7 +359,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
             </div>
 
             {showCatalogList && (
-              <div className="border border-gray-200 rounded-xl p-3 bg-gray-50 space-y-2">
+              <div className="border border-gray-200 rounded-control p-3 bg-gray-50 space-y-2">
                 <input
                   type="text"
                   value={catalogSearch}
@@ -390,7 +391,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
           <button
             type="button"
             onClick={() => setShowAdvanced((s) => !s)}
-            className="w-full flex items-center justify-between py-2 text-left text-sm font-medium text-[#1E1B2E] hover:text-[#4F46E5] transition-colors"
+            className="w-full flex items-center justify-between py-2 text-left text-sm font-medium text-ink hover:text-fern transition-colors"
           >
             <span className="flex items-center gap-2">
               <span>Advanced Sources &amp; Blacklist</span>
@@ -398,7 +399,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
                 form.career_page_urls.length +
                 (form.linkedin_post_sources?.length ?? 0) +
                 (form.youtube_sources?.length ?? 0)) > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-[#EEF2FF] text-[11px] font-semibold text-[#4F46E5]">
+                <span className="px-2 py-0.5 rounded-full bg-fern-soft text-[11px] font-semibold text-fern">
                   {form.company_blacklist.length +
                     form.career_page_urls.length +
                     (form.linkedin_post_sources?.length ?? 0) +
@@ -407,7 +408,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
                 </span>
               )}
             </span>
-            <span className="text-xs text-[#7E7994]">{showAdvanced ? "Hide ▲" : "Optional ▼"}</span>
+            <span className="text-xs text-muted">{showAdvanced ? "Hide ▲" : "Optional ▼"}</span>
           </button>
 
           {showAdvanced && (
@@ -422,7 +423,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
                 tagColor="red"
               />
 
-              <div className="space-y-3 rounded-xl border border-gray-200 p-4 bg-white">
+              <div className="space-y-3 rounded-control border border-gray-200 p-4 bg-white">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <label className="block text-sm font-medium text-gray-700">Categorized Career Pages</label>
@@ -461,7 +462,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
                           setScanningCareers(false);
                         }
                       }}
-                      className="rounded-lg bg-[#4F46E5] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#4338CA] disabled:opacity-50"
+                      className="rounded-lg bg-fern px-3 py-1.5 text-xs font-semibold text-white hover:bg-fern-hover disabled:opacity-50"
                     >
                       {scanningCareers ? "Scanning..." : "Scan Career Pages"}
                     </button>
@@ -623,19 +624,43 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
 
         <div className={`flex items-center justify-between p-4 rounded-lg border ${form.auto_pilot_enabled ? "bg-blue-50 border-blue-200" : "bg-gray-50 border-gray-200"}`}>
           <div className="flex-1 mr-4">
-            <p className="text-sm font-medium text-gray-900">Auto-pilot</p>
+            <p className="text-sm font-medium text-gray-900">Smart autopilot</p>
             <p className="text-xs text-gray-500 mt-0.5">
-              When on, the extension automatically opens queued jobs, fills forms, and submits.
-              If a required field cannot be answered, the job is paused without interrupting you.
+              Twice a day (9:00 and 21:00 UTC), JobBuddy applies on its own only where it is safe:
+              public forms (Greenhouse, Lever, Ashby, Google Forms), a strong match, and answers from
+              your profile or approved Q&amp;A. Everything else waits for you, marked &ldquo;Needs you&rdquo;.
             </p>
             {form.auto_pilot_enabled && (
-              <div className="flex items-center gap-3 mt-3">
-                <label className="text-xs text-gray-600 whitespace-nowrap">
-                  Submit delay: <strong>{form.auto_submit_delay}s</strong>
+              <div className="mt-3 space-y-3">
+                <label className="flex items-center gap-3 text-xs text-gray-600">
+                  <span className="w-44 shrink-0">Minimum match: <strong>{form.autopilot_min_match_score ?? 4}/5</strong></span>
+                  <input type="range" min={1} max={5} value={form.autopilot_min_match_score ?? 4}
+                    onChange={(e) => setForm((f) => ({ ...f, autopilot_min_match_score: Number(e.target.value) }))}
+                    className="w-28" />
                 </label>
-                <input type="range" min={3} max={30} value={form.auto_submit_delay}
-                  onChange={(e) => setForm((f) => ({ ...f, auto_submit_delay: Number(e.target.value) }))}
-                  className="w-28" />
+                <label className="flex items-center gap-3 text-xs text-gray-600">
+                  <span className="w-44 shrink-0">Skip a company for</span>
+                  <select value={form.autopilot_company_cooldown_days ?? 30}
+                    onChange={(e) => setForm((f) => ({ ...f, autopilot_company_cooldown_days: Number(e.target.value) }))}
+                    className="border border-gray-300 rounded px-2 py-1 text-xs">
+                    <option value={0}>Off</option>
+                    <option value={7}>7 days</option>
+                    <option value={14}>14 days</option>
+                    <option value={30}>30 days</option>
+                    <option value={60}>60 days</option>
+                    <option value={90}>90 days</option>
+                  </select>
+                  <span>after an application</span>
+                </label>
+                <label className="flex items-start gap-2 text-xs text-gray-600">
+                  <input type="checkbox" className="mt-0.5"
+                    checked={form.autopilot_allow_ai_answers ?? false}
+                    onChange={(e) => setForm((f) => ({ ...f, autopilot_allow_ai_answers: e.target.checked }))} />
+                  <span>
+                    Let autopilot send new AI answers when it is very sure (90%+).
+                    Off: new AI answers wait in Needs Answer for your one-click approval.
+                  </span>
+                </label>
               </div>
             )}
           </div>

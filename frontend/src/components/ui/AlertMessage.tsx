@@ -6,11 +6,14 @@ interface AlertMessageProps {
 export function AlertMessage({ msg, className = "" }: AlertMessageProps) {
   if (!msg) return null;
   return (
-    <p className={`text-sm px-3 py-2 rounded border ${
-      msg.type === "ok"
-        ? "bg-green-50 border-green-200 text-green-700"
-        : "bg-red-50 border-red-200 text-red-700"
-    } ${className}`}>
+    <p
+      role={msg.type === "err" ? "alert" : "status"}
+      className={`text-sm px-3.5 py-2.5 rounded-control border-l-4 ${
+        msg.type === "ok"
+          ? "bg-fern-soft border-fern text-fern-hover"
+          : "bg-rose-50 border-rose-500 text-rose-800"
+      } ${className}`}
+    >
       {msg.text}
     </p>
   );

@@ -21,15 +21,15 @@ export function JobBuddyLogo({
         viewBox="0 0 64 64"
         fill="none"
         aria-hidden="true"
-        className={`${SIZE_CLASSES[size]} rounded-xl shadow-sm shrink-0`}
+        className={`${SIZE_CLASSES[size]} shrink-0`}
       >
         <defs>
           <linearGradient id="jb-logo-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#4F46E5" />
-            <stop offset="100%" stopColor="#6D28D9" />
+            <stop offset="0%" stopColor="#1F6B4F" />
+            <stop offset="100%" stopColor="#1F6B4F" />
           </linearGradient>
         </defs>
-        <rect width="64" height="64" rx="18" fill="url(#jb-logo-bg)" />
+        <rect width="64" height="64" rx="14" fill="url(#jb-logo-bg)" />
         <path
           d="M24 22v-3a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v3"
           stroke="#FFFFFF"
@@ -50,7 +50,7 @@ export function JobBuddyLogo({
         />
         <path
           d="M25 35.5l4.5 4.5 9.5-10"
-          stroke="#FDE68A"
+          stroke="#E8A317"
           strokeWidth="3.6"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -58,11 +58,11 @@ export function JobBuddyLogo({
       </svg>
       {showText && (
         <span className="flex flex-col">
-          <span className="font-display font-bold text-sm sm:text-base tracking-tight text-[#1E1B2E] leading-tight">
+          <span className="font-display font-bold text-sm sm:text-base tracking-tight text-ink leading-tight">
             JobBuddy
           </span>
           {subtitle && (
-            <span className="text-xs font-normal text-[#7E7994] leading-tight">
+            <span className="text-xs font-normal text-muted leading-tight">
               {subtitle}
             </span>
           )}

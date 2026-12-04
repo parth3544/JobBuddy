@@ -35,7 +35,7 @@ export function UrlListInput({ label, hint, placeholder, urls, onAdd, onRemove, 
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKey}
           placeholder={placeholder}
-          className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="flex-1 min-w-0 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
         <button
           type="button"
@@ -49,7 +49,7 @@ export function UrlListInput({ label, hint, placeholder, urls, onAdd, onRemove, 
         {urls.map((url) => (
           <div key={url} className="inline-flex items-center gap-2 bg-white text-gray-700 text-xs px-3 py-1.5 rounded border border-gray-200">
             {badge && (
-              <span className="text-gray-400 text-[10px] font-bold uppercase tracking-wide flex-shrink-0">
+              <span className="text-gray-400 text-[10px] font-bold flex-shrink-0">
                 {badge}
               </span>
             )}

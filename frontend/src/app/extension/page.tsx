@@ -75,7 +75,7 @@ export default function ExtensionPage() {
       </p>
 
       {/* Download card */}
-      <div className="bg-white rounded-xl border border-gray-200 p-6 mb-8">
+      <div className="bg-white rounded-control border border-gray-200 p-6 mb-8">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="font-semibold text-gray-900">Job Applier AI — v0.2.0</h2>
@@ -119,7 +119,7 @@ export default function ExtensionPage() {
 
       {/* Supported sites */}
       <h2 className="font-semibold text-gray-900 mb-4">Supported Platforms</h2>
-      <div className="bg-white rounded-2xl border border-gray-200 overflow-x-auto">
+      <div className="bg-white rounded-panel border border-gray-200 overflow-x-auto">
         <table className="w-full text-sm min-w-[520px]">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>

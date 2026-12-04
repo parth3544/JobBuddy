@@ -104,7 +104,7 @@ describe("AvailableJobsPanel pagination & mobile Auto-Apply", () => {
       expect(screen.getByText("Software Developer 1")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Auto-Apply" }));
+    fireEvent.click(screen.getByRole("button", { name: "Auto-apply" }));
 
     await waitFor(() => {
       expect(api.jobs.autoApply).toHaveBeenCalledWith("job-1");

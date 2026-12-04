@@ -816,22 +816,22 @@ export default function SettingsPage() {
 
   return (
     <div>
-      <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#1E1B2E] mb-1">
+      <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink mb-1">
         Settings
       </h1>
-      <p className="text-sm text-[#57536E] mb-6">
+      <p className="text-sm text-ink-2 mb-6">
         Configure your job domains, search preferences, AI providers, and platform integrations.
       </p>
 
-      <div className="flex gap-1.5 mb-6 overflow-x-auto pb-1 border-b border-[#E5DEC9]">
+      <div className="flex gap-1.5 mb-6 overflow-x-auto pb-1 border-b border-line">
         {SETTINGS_TABS.map(({ id, label }) => (
           <button
             key={id}
             onClick={() => setTab(id)}
             className={`px-4 py-2 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors ${
               tab === id
-                ? "border-[#4F46E5] text-[#4F46E5]"
-                : "border-transparent text-[#57536E] hover:text-[#1E1B2E]"
+                ? "border-fern text-fern"
+                : "border-transparent text-ink-2 hover:text-ink"
             }`}
           >
             {label}
@@ -840,7 +840,7 @@ export default function SettingsPage() {
       </div>
 
       {tab === "sources" && (
-        <div className="bento-card rounded-2xl p-4 sm:p-6">
+        <div className="bento-card rounded-panel p-4 sm:p-6">
           <SearchConfigForm onSaved={() => {}} />
         </div>
       )}
