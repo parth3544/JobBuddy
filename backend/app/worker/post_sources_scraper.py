@@ -707,6 +707,98 @@ async def _playwright_linkedin_profile(
 
 # ── 4. YouTube channel job extraction ─────────────────────────────────────────
 
+def _resolve_youtube_channel_id(channel_url: str) -> str | None:
+    """Resolve a YouTube channel URL (/channel/UC..., /@handle, /c/...) to UC... ID via httpx."""
+    m = re.search(r"/channel/(UC[a-zA-Z0-9_-]{20,})", channel_url)
+    if m:
+        return m.group(1)
+    try:
+        r = httpx.get(
+            channel_url.strip(),
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            timeout=10.0,
+            follow_redirects=True,
+        )
+        if r.status_code == 200:
+            for pat in (
+                r'"externalId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"',
+                r'"channelId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"',
+                r'itemprop="identifier"\s+content="(UC[a-zA-Z0-9_-]{20,})"',
+            ):
+                hit = re.search(pat, r.text)
+                if hit:
+                    return hit.group(1)
+    except Exception:
+        pass
+    return None
+
+
+def _scrape_youtube_rss(channel_url: str, keywords: list[str], max_results: int = 10) -> list[PostJob]:
+    """Zero-API-key, zero-browser YouTube RSS feed + video description link extractor."""
+    channel_id = _resolve_youtube_channel_id(channel_url)
+    if not channel_id:
+        return []
+    feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+    try:
+        r = httpx.get(feed_url, timeout=10.0, follow_redirects=True)
+        if r.status_code != 200:
+            return []
+        soup = BeautifulSoup(r.text, "xml")
+    except Exception:
+        return []
+
+    kw_lower = [k.lower() for k in keywords if k]
+    results: list[PostJob] = []
+    seen: set[str] = set()
+    for entry in soup.find_all("entry")[:15]:
+        title_el = entry.find("title")
+        link_el = entry.find("link")
+        desc_el = entry.find("media:description") or entry.find("description")
+        title = title_el.get_text(" ", strip=True) if title_el else ""
+        video_url = link_el.get("href", "") if link_el else ""
+        description = desc_el.get_text(" ", strip=True) if desc_el else ""
+        if not video_url:
+            continue
+
+        combined = f"{title} {description}"
+        job_urls = _extract_job_urls_from_text(combined)
+        is_relevant = bool(job_urls) or any(
+            k in combined.lower() for k in kw_lower + ["hiring", "job", "opening", "referral", "apply"]
+        )
+        if not is_relevant:
+            continue
+
+        snippet_text = (title + " — " + description[:200]).strip()
+        for u in job_urls:
+            cu = _canonical_url(u)
+            if cu in seen:
+                continue
+            seen.add(cu)
+            results.append(PostJob(
+                url=u,
+                title=_extract_title_from_text(combined) or title,
+                company=_extract_company_from_text(combined),
+                source_url=video_url,
+                source_type="youtube",
+                snippet=snippet_text,
+                score=_score_signal(u, combined),
+            ))
+        if not job_urls and video_url not in seen:
+            seen.add(video_url)
+            results.append(PostJob(
+                url=video_url,
+                title=title or "Job Video",
+                company=_extract_company_from_text(combined),
+                source_url=video_url,
+                source_type="youtube",
+                snippet=snippet_text,
+                score=_score_signal(video_url, combined),
+            ))
+        if len(results) >= max_results:
+            break
+    return results[:max_results]
+
+
 def scrape_youtube_channel(
     channel_url: str,
     keywords: list[str],
@@ -816,6 +908,13 @@ def scrape_youtube_channel(
                             ))
         except Exception as exc:
             logger.warning("YouTube API scrape failed for %s: %s", channel_url, exc)
+
+    # ── Zero-key RSS fallback (works on Render 512 MB with no API key) ────────
+    if not results:
+        try:
+            results = _scrape_youtube_rss(channel_url, keywords, max_results)
+        except Exception as exc:
+            logger.warning("YouTube RSS scrape failed for %s: %s", channel_url, exc)
 
     # ── Playwright fallback ───────────────────────────────────────────────────
     if not results:
