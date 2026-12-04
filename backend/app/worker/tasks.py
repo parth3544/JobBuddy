@@ -2076,10 +2076,18 @@ def scan_career_pages_task(self, user_id: str, category: str | None = None) -> d
                 pass
             return c_url, extracted
 
+        import gc as _gc
+        import os as _os
         from concurrent.futures import ThreadPoolExecutor
+        _low_mem = (
+            _os.environ.get("LOW_MEMORY_MODE", "").lower() in ("1", "true", "yes")
+            or _os.environ.get("RENDER", "").lower() in ("1", "true", "yes")
+        )
         prefetched: list[tuple[str, list[dict]]] = []
-        with ThreadPoolExecutor(max_workers=10) as pool:
+        with ThreadPoolExecutor(max_workers=3 if _low_mem else 10) as pool:
             prefetched = list(pool.map(_fetch_one_career_url, career_urls))
+        if _low_mem:
+            _gc.collect()
 
         for career_url, jobs_data in prefetched:
             try:

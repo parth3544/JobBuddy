@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from urllib.parse import urljoin
 
@@ -26,6 +27,14 @@ import httpx
 from bs4 import BeautifulSoup, Tag
 
 logger = logging.getLogger(__name__)
+
+
+def _playwright_disabled() -> bool:
+    """Skip headless Chromium (~150-300 MB RAM) on 512 MB free-tier hosts like Render."""
+    return (
+        os.environ.get("LOW_MEMORY_MODE", "").lower() in ("1", "true", "yes")
+        or os.environ.get("RENDER", "").lower() in ("1", "true", "yes")
+    )
 
 # ── JS-detection heuristics ──────────────────────────────────────────────────
 
@@ -138,6 +147,10 @@ def fetch_page(url: str) -> ScrapeResult:
     if ok and not _is_js_rendered(html, visible):
         return ScrapeResult(url, html, visible, used_playwright=False, ok=True)
 
+    if _playwright_disabled():
+        logger.debug("scraper: skipping Playwright in low-memory mode for %s", url)
+        return ScrapeResult(url, html, visible, used_playwright=False, ok=ok)
+
     # ── Attempt 2: Playwright (concurrency-capped) ───────────────────────────
     logger.info("scraper: falling back to Playwright for %s", url)
     acquired = _PLAYWRIGHT_SEMAPHORE.acquire(timeout=120)   # wait up to 2 min for a slot
@@ -179,6 +192,10 @@ async def fetch_page_async(url: str) -> ScrapeResult:
 
     if ok and not _is_js_rendered(html, visible):
         return ScrapeResult(url, html, visible, used_playwright=False, ok=True)
+
+    if _playwright_disabled():
+        logger.debug("scraper async: skipping Playwright in low-memory mode for %s", url)
+        return ScrapeResult(url, html, visible, used_playwright=False, ok=ok)
 
     logger.info("scraper async: falling back to Playwright for %s", url)
     try:

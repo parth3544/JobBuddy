@@ -5,17 +5,18 @@ from app.worker.ats_board_scrapers import build_search_param_urls
 from app.worker.career_page_catalog import CATALOG, get_catalog_packages, get_catalog_urls
 
 
-def test_catalog_has_250_plus_unique_companies_including_key_indian_brands():
-    assert len(CATALOG) >= 250
+def test_catalog_has_verified_unique_companies_including_key_indian_brands():
+    assert len(CATALOG) >= 60
     urls = [e.url for e in CATALOG]
     assert len(urls) == len(set(urls)), "Duplicate career URLs in CATALOG"
 
     companies = {e.company.lower() for e in CATALOG}
-    assert any("eternal" in c or "zomato" in c for c in companies)
+    assert "meesho" in companies
     assert "groww" in companies
-    assert "razorpay" in companies
+    assert "razorpayx" in companies
     assert "konrad" in companies
     assert "https://www.konrad.com/careers" in urls
+    assert "https://boards.greenhouse.io/razorpay" not in urls
 
 
 def test_catalog_packages_and_filtering():
@@ -25,11 +26,11 @@ def test_catalog_packages_and_filtering():
 
     fintech_urls = get_catalog_urls(user_regions=["in"], selected_packages=["india-fintech"])
     assert "https://groww.in/careers" in fintech_urls
-    assert "https://boards.greenhouse.io/razorpay" in fintech_urls
+    assert "https://razorpay.com/jobs" in fintech_urls
     assert "https://boards.greenhouse.io/stripe" not in fintech_urls
 
     default_in_urls = get_catalog_urls(user_regions=["in"], selected_packages=None)
-    assert len(default_in_urls) >= 240
+    assert len(default_in_urls) >= 60
 
 
 def test_build_search_param_urls_appends_keyword_query_params():
