@@ -4,7 +4,12 @@ set -e
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export LOW_MEMORY_MODE="${LOW_MEMORY_MODE:-true}"
 
-python -c '
+# Fresh database: the Alembic history does not create the base tables (the
+# initial revision assumes they exist), so build them with create_all and then
+# STAMP head. Existing database: run the real migrations with UPGRADE head.
+# The old `alembic stamp head || alembic upgrade head` always took the stamp
+# branch, so new migrations were marked as applied without being run.
+DB_STATE=$(python -c '
 import asyncio
 from sqlalchemy import inspect
 from app.database import engine, Base
@@ -15,11 +20,19 @@ async def init():
         has_users = await conn.run_sync(lambda c: inspect(c).has_table("users"))
         if not has_users:
             await conn.run_sync(Base.metadata.create_all)
+            return "fresh"
+        return "existing"
 
-asyncio.run(init())
-'
+print(asyncio.run(init()))
+' | tail -n 1)
 
-alembic stamp head || alembic upgrade head
+if [ "$DB_STATE" = "fresh" ]; then
+    echo "start.sh: new database - tables created, stamping Alembic head"
+    alembic stamp head
+else
+    echo "start.sh: existing database - applying Alembic migrations"
+    alembic upgrade head
+fi
 
 # On single-container free-tier hosts (e.g. Render), run a lightweight threaded
 # Celery worker in the background so /jobs/trigger and /jobs/scan-posts execute.

@@ -21,6 +21,7 @@ WHY TWO APPLY PATHS?
   answers; the user's extension picks them up and submits.
 """
 import hashlib
+from types import SimpleNamespace
 import logging
 import re
 from datetime import datetime, date, timedelta
@@ -46,6 +47,21 @@ from app.worker.job_filters import (
 )
 from app.worker.location_matcher import location_matches_config
 from app.config import settings
+from app.services.autopilot_policy import (
+    HOLD_PREFIX,
+    AutopilotSettings,
+    match_hold_reason,
+    normalize_company,
+    scheduler_hold_reason,
+    split_unsafe_answers,
+)
+from app.services.apply_quota import (
+    DEFAULT_MAX_DAILY,
+    mark_claimed,
+    release_slot_stmt,
+    remaining_slots,
+    reserve_slot_stmt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -791,6 +807,9 @@ def revalidate_queued_jobs_task() -> dict:
 
         # Recover jobs stranded in 'applying' — the extension claimed them but
         # never reported done/failed (crashed worker, killed tab, logout).
+        # Every claim path stamps processed_at via apply_quota.mark_claimed, so
+        # the claim age is processed_at. The NULL branch only catches rows
+        # claimed by older code that did not stamp the claim time.
         result = db.execute(
             update(QueuedJob)
             .where(QueuedJob.status == "applying")
@@ -1107,22 +1126,17 @@ def process_queued_job_task(self, queued_job_id: str) -> dict:
         cfg = db.execute(
             select(JobSearchConfig).where(JobSearchConfig.user_id == job.user_id)
         ).scalar_one_or_none()
-        max_daily = cfg.max_daily_applies if cfg else 5
+        max_daily = cfg.max_daily_applies if cfg else DEFAULT_MAX_DAILY
 
-        # Reset counter if it's a new day
-        if user and (not user.last_apply_reset or user.last_apply_reset.date() < date.today()):
-            user.daily_apply_count = 0
-            user.last_apply_reset = datetime.utcnow()
-
-        if user and user.daily_apply_count >= max_daily:
-            job.status = "skipped"
-            job.error_message = f"Daily limit reached ({max_daily}/day)"
+        # The extension's /done callback spends the slot; here we only gate.
+        if user and remaining_slots(user.daily_apply_count, user.last_apply_reset, max_daily) <= 0:
+            # Leave it queued for the next day — a daily limit is not a user skip.
+            job.error_message = f"Daily limit reached ({max_daily}/day) — will retry on the next run"
             db.commit()
-            return {"skipped": "daily limit"}
+            return {"deferred": "daily limit"}
 
         # Mark as ready for extension to pick up
-        job.status = "applying"
-        job.celery_task_id = self.request.id
+        mark_claimed(job, task_id=self.request.id)
         db.commit()
 
     return {"status": "applying", "job_id": queued_job_id}
@@ -1265,16 +1279,61 @@ async def _resolve_apply_portal(job_url: str, max_hops: int = 2) -> tuple[str, s
             await browser.close()
 
 
+async def _verify_cloud_submit(page, before_url: str, submit_btn, total_filled: int) -> tuple[str, str]:
+    """Read the page after the submit click and classify it (see services/submit_verifier.py)."""
+    from app.services.submit_verifier import classify_submit_result
+
+    try:
+        page_text = await page.evaluate("() => (document.body && document.body.innerText) || ''")
+    except Exception:
+        page_text = ""
+    try:
+        error_texts = await page.evaluate(
+            """() => Array.from(document.querySelectorAll(
+                    '[aria-invalid="true"], [role="alert"], .error, .errors, .field-error, .invalid-feedback, [class*="error-message"]'
+                ))
+                .filter((el) => el.offsetParent !== null)
+                .map((el) => {
+                    const own = (el.innerText || '').trim();
+                    if (own) return own;
+                    const msgId = el.getAttribute('aria-describedby') || el.getAttribute('aria-errormessage');
+                    const msg = msgId ? document.getElementById(msgId.split(' ')[0]) : null;
+                    return msg ? (msg.innerText || '').trim() : 'This field is required';
+                })
+                .slice(0, 10)"""
+        )
+    except Exception:
+        error_texts = []
+    try:
+        submit_still_visible = await submit_btn.is_visible(timeout=1000)
+    except Exception:
+        submit_still_visible = False
+
+    status, detail = classify_submit_result(
+        before_url=before_url,
+        after_url=page.url,
+        page_text=page_text,
+        error_texts=error_texts,
+        submit_still_visible=submit_still_visible,
+    )
+    return status, f"{detail} ({total_filled} field(s) filled)"
+
+
 async def _run_cloud_apply(
     job_url: str,
     fields_answers: list[dict],
     resume_pdf_path: str | None = None,
-) -> tuple[bool, str]:
+) -> tuple[str, str]:
     """
     Fill and submit a web application form headlessly with Playwright.
     Supports React/Vue native setters, ARIA listboxes/radiogroups, resume PDF
     uploads, and multi-step Next/Continue flows.
-    Returns (submitted_ok, detail_message).
+
+    Returns (status, detail_message). status is one of:
+      "submitted"      confirmation seen after the click
+      "unverified"     clicked Submit, no clear signal — do NOT auto-retry
+      "rejected"       validation errors after the click — nothing was sent
+      "not_submitted"  never clicked Submit (no form, no button, too many steps)
     """
     from playwright.async_api import async_playwright
 
@@ -1428,18 +1487,56 @@ async def _run_cloud_apply(
                     continue
 
                 if total_filled == 0:
-                    return False, "No fillable form controls found on page (may require login or manual apply)"
+                    return "not_submitted", "No fillable form controls found on page (may require login or manual apply)"
 
                 if not has_submit:
-                    return False, "Filled fields, but no Submit button was found on page"
+                    return "not_submitted", "Filled fields, but no Submit button was found on page"
 
+                before_url = page.url
                 await submit_btn.click(timeout=10_000)
-                await page.wait_for_timeout(2000)
-                return True, f"Submitted form ({total_filled} field(s) filled)"
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=8_000)
+                except Exception:
+                    pass
+                await page.wait_for_timeout(1500)
+                return await _verify_cloud_submit(page, before_url, submit_btn, total_filled)
 
-            return False, "Form had too many steps — please review and submit manually"
+            return "not_submitted", "Form had too many steps — please review and submit manually"
         finally:
             await browser.close()
+
+
+def _hold_job(job, reason: str) -> None:
+    """Autopilot hands the job to the user: it stays queued with a visible note."""
+    job.status = "queued"
+    job.processed_at = None
+    job.error_message = f"{HOLD_PREFIX}{reason}"
+
+
+def _recent_applied_companies(db, user_id, days: int) -> set[str]:
+    """Normalized names of companies the user applied to in the last `days` days."""
+    from app.models.application import Application
+    from app.models.job_search import QueuedJob
+
+    if days <= 0:
+        return set()
+    since = datetime.utcnow() - timedelta(days=days)
+    names = list(db.execute(
+        select(Application.company_name).where(
+            Application.user_id == user_id,
+            Application.status.in_(("submitted", "review")),
+            Application.applied_at >= since,
+        )
+    ).scalars().all())
+    # The extension path marks the queued job "done" after the user submits.
+    names += db.execute(
+        select(QueuedJob.company_name).where(
+            QueuedJob.user_id == user_id,
+            QueuedJob.status == "done",
+            QueuedJob.processed_at >= since,
+        )
+    ).scalars().all()
+    return {n for n in (normalize_company(x) for x in names) if n}
 
 
 @celery_app.task(
@@ -1448,11 +1545,16 @@ async def _run_cloud_apply(
     max_retries=1,
     default_retry_delay=60,
 )
-def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
+def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str = "manual") -> dict:
     """
     Server-side headless auto-apply (works from mobile or desktop without extension).
     Fetches the job page, extracts form fields, answers via Profile/QA/LLM+RAG,
     pauses with blocked_fields if any required answer is low-confidence, or submits.
+
+    trigger="scheduled" (the twice-daily autopilot) also applies the site,
+    company-cooldown and match-score gates from services/autopilot_policy.py.
+    trigger="manual" (the user clicked Auto-Apply) skips those gates - the user
+    chose the job - but the answer rule (no unapproved AI answers) always applies.
     """
     import asyncio
     from app.models.job_search import QueuedJob, JobSearchConfig
@@ -1471,18 +1573,31 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
         cfg = db.execute(
             select(JobSearchConfig).where(JobSearchConfig.user_id == job.user_id)
         ).scalar_one_or_none()
-        max_daily = cfg.max_daily_applies if cfg else 5
-        if user and (not user.last_apply_reset or user.last_apply_reset.date() < date.today()):
-            user.daily_apply_count = 0
-            user.last_apply_reset = datetime.utcnow()
-        if user and user.daily_apply_count >= max_daily:
-            job.status = "skipped"
-            job.error_message = f"Daily limit reached ({max_daily}/day)"
-            db.commit()
-            return {"skipped": "daily limit"}
+        max_daily = cfg.max_daily_applies if cfg else DEFAULT_MAX_DAILY
+        ap_settings = AutopilotSettings.from_config(cfg)
+        scheduled = trigger == "scheduled"
 
-        job.status = "applying"
-        job.celery_task_id = self.request.id
+        if scheduled:
+            # Re-check here: things change between the scheduler run and this task.
+            recent = _recent_applied_companies(db, job.user_id, ap_settings.company_cooldown_days)
+            hold = scheduler_hold_reason(job, ap_settings, recent, (cfg.company_blacklist or []) if cfg else [])
+            if hold:
+                _hold_job(job, hold)
+                db.commit()
+                return {"held": hold}
+
+        # Atomic reserve: the check and the increment are one UPDATE, so
+        # parallel tasks (bulk apply, scheduler) cannot overspend the quota.
+        reserved = db.execute(reserve_slot_stmt(job.user_id, max_daily)).first()
+        if reserved is None:
+            # Not the user's choice to skip — put it back for tomorrow's run.
+            job.status = "queued"
+            job.processed_at = None
+            job.error_message = f"Daily limit reached ({max_daily}/day) — will retry on the next run"
+            db.commit()
+            return {"deferred": "daily limit"}
+
+        mark_claimed(job, task_id=self.request.id)
         db.commit()
 
         llm_settings = db.execute(
@@ -1516,9 +1631,30 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
         source = job.source or "web"
         resume_mode = getattr(profile, "resume_mode", "auto_select") if profile else "auto_select"
         base_resume_text = profile.resume_text if profile else ""
+        needs_match_score = scheduled and job.match_score is None
+        match_job_view = SimpleNamespace(
+            job_title=job.job_title, company_name=job.company_name, location=job.location,
+            salary_text=job.salary_text, description=job.description,
+            description_snippet=job.description_snippet,
+        )
+
+    scored: dict = {}
 
     async def _prepare_and_submit():
         from app.services.resume_tailor import select_best_resume_for_apply
+
+        if needs_match_score:
+            # Autopilot never applies to an unrated job. Rate it now (one LLM
+            # call); if that fails, hand the job to the user instead of guessing.
+            from app.services.job_match import score_job_match
+            try:
+                result = await score_job_match(match_job_view, profile, llm_settings)
+            except Exception as exc:
+                return "held", [], f"could not rate the match ({exc}). Review it yourself.", [], []
+            scored.update(score=result.score, verdict=result.verdict, reason=result.reason)
+            low = match_hold_reason(result.score, ap_settings)
+            if low:
+                return "held", [], low, [], []
 
         chosen = await select_best_resume_for_apply(
             saved_resumes=saved_resumes,
@@ -1611,6 +1747,33 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
                 "required": is_req,
                 "suggested_answer": val_str,
             })
+        # Answer rule: only send answers from the profile or approved Q&A.
+        # A new AI guess on a required field -> ask the user (guess pre-filled);
+        # on an optional field -> leave it blank.
+        required_by_label = {
+            lbl: bool(f.get("required")) or lbl.rstrip().endswith("*")
+            for lbl, f in field_by_label.items()
+        }
+        answers, needs_approval = split_unsafe_answers(answers, required_by_label, ap_settings)
+        already_blocked = {b["question"] for b in blocked_items}
+        for a in needs_approval:
+            lbl = a["label"] if isinstance(a, dict) else getattr(a, "label", "")
+            if lbl in already_blocked:
+                continue
+            raw_val = a.get("value") if isinstance(a, dict) else getattr(a, "value", "")
+            f = field_by_label.get(lbl, {})
+            ftype = f.get("type", "text")
+            opts = list(f.get("options") or [])
+            if ftype == "checkbox" and (not opts or opts == ["true"]):
+                opts = ["Yes", "No"]
+            blocked_items.append({
+                "question": lbl,
+                "field_type": ftype,
+                "options": opts,
+                "required": True,
+                "suggested_answer": ", ".join(str(x) for x in raw_val) if isinstance(raw_val, list) else str(raw_val or ""),
+            })
+
         if blocked_items:
             return "paused", blocked_items, "Needs your answer for required/low-confidence fields", new_qa_pairs, answers
 
@@ -1625,7 +1788,7 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
                 resume_pdf_path = tf.name
 
         try:
-            ok, detail = await _run_cloud_apply(target_url, answers, resume_pdf_path=resume_pdf_path)
+            submit_status, detail = await _run_cloud_apply(target_url, answers, resume_pdf_path=resume_pdf_path)
         finally:
             if resume_pdf_path and os.path.exists(resume_pdf_path):
                 try:
@@ -1633,8 +1796,12 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
                 except OSError:
                     pass
 
-        if ok:
+        if submit_status == "submitted":
             return "done", [], detail, new_qa_pairs, answers
+        if submit_status == "unverified":
+            # The form may have gone through. Close the job (no auto-retry, which
+            # could double-apply) but record the application as "review".
+            return "done_unverified", [], detail, new_qa_pairs, answers
         return "paused", [], detail, new_qa_pairs, answers
 
     new_qa_pairs: list[dict] = []
@@ -1649,16 +1816,27 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
         user = db.get(User, user_id)
         if not job:
             return {"error": "job vanished"}
-        job.status = outcome
-        job.processed_at = datetime.utcnow()
-        job.blocked_fields = blocked or None
-        job.error_message = None if outcome == "done" else detail
+        if scored:
+            job.match_score = scored["score"]
+            job.match_verdict = scored["verdict"]
+            job.match_reason = scored["reason"]
 
-        if outcome == "done":
-            if user:
-                user.daily_apply_count = (user.daily_apply_count or 0) + 1
-                if not user.last_apply_reset:
-                    user.last_apply_reset = datetime.utcnow()
+        submitted = outcome in ("done", "done_unverified")
+        if outcome == "held":
+            _hold_job(job, detail)
+        else:
+            job.status = "done" if submitted else outcome
+            job.processed_at = datetime.utcnow()
+            job.blocked_fields = blocked or None
+            job.error_message = None if outcome == "done" else detail
+
+        if not submitted:
+            # The slot reserved at the start was not used — give it back.
+            db.execute(release_slot_stmt(job.user_id))
+
+        if submitted:
+            app_status = "submitted" if outcome == "done" else "review"
+            app_error = None if outcome == "done" else detail
             ai_answers_dict = {}
             for a in filled_answers:
                 lbl = a["label"] if isinstance(a, dict) else getattr(a, "label", "")
@@ -1682,7 +1860,8 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
                     job_title=job.job_title,
                     company_name=job.company_name,
                     platform=source,
-                    status="submitted",
+                    status=app_status,
+                    error_message=app_error,
                     ai_answers=ai_answers_dict or None,
                     avg_confidence=avg_conf,
                     applied_at=now,
@@ -1693,7 +1872,8 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
                         "queued_job_id": job.id,
                         "job_title": job.job_title,
                         "company_name": job.company_name,
-                        "status": "submitted",
+                        "status": app_status,
+                        "error_message": app_error,
                         "ai_answers": ai_answers_dict or None,
                         "avg_confidence": avg_conf,
                         "applied_at": now,
@@ -1730,52 +1910,87 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str) -> dict:
     return {"job_id": queued_job_id, "status": outcome, "detail": detail}
 
 
+# How many queued jobs the scheduler looks at per user to find safe ones.
+_SCHEDULER_CANDIDATES = 200
+
+
 @celery_app.task(name="app.worker.tasks.auto_apply_scheduled_users_task")
 def auto_apply_scheduled_users_task() -> dict:
     """
     Scheduled Auto-Apply cron (runs twice daily via Celery Beat).
     For every user with auto_pilot_enabled=True, dispatches cloud_auto_apply_task
-    for their highest-priority queued jobs up to remaining daily apply quota.
+    for their highest-priority SAFE queued jobs, up to the remaining daily quota.
+    Jobs that fail a guardrail (login site, low match, company cooldown) stay
+    queued with an "Autopilot held: …" note for the user.
     """
     from app.models.job_search import JobSearchConfig, QueuedJob
     from app.models.user import User
 
     dispatched = 0
+    held = 0
     with _sync_session() as db:
         configs = db.execute(
             select(JobSearchConfig).where(JobSearchConfig.auto_pilot_enabled == True)  # noqa: E712
         ).scalars().all()
 
+        to_dispatch: list[tuple[str, str]] = []
         for cfg in configs:
-            user = db.get(User, cfg.user_id)
-            if not user:
-                continue
-            if user.last_apply_reset.date() < date.today():
-                user.daily_apply_count = 0
-                user.last_apply_reset = datetime.utcnow()
-            max_daily = cfg.max_daily_applies or 5
-            remaining = max(0, max_daily - (user.daily_apply_count or 0))
-            if remaining <= 0:
-                continue
-
-            jobs = db.execute(
-                select(QueuedJob)
-                .where(
-                    QueuedJob.user_id == cfg.user_id,
-                    QueuedJob.status == "queued",
+            try:
+                user = db.get(User, cfg.user_id)
+                if not user:
+                    continue
+                # Planning read only — each task reserves its slot atomically.
+                remaining = remaining_slots(
+                    user.daily_apply_count, user.last_apply_reset, cfg.max_daily_applies
                 )
-                .order_by(QueuedJob.priority_score.desc(), QueuedJob.queued_at.desc())
-                .limit(remaining)
-            ).scalars().all()
+                if remaining <= 0:
+                    continue
 
-            for job in jobs:
-                job.status = "applying"
-                cloud_auto_apply_task.delay(str(job.id), str(cfg.user_id))
-                dispatched += 1
+                # Look past `remaining`: many top jobs may be held (login sites,
+                # low match, cooldown), and the safe ones are further down.
+                candidates = db.execute(
+                    select(QueuedJob)
+                    .where(
+                        QueuedJob.user_id == cfg.user_id,
+                        QueuedJob.status == "queued",
+                    )
+                    .order_by(QueuedJob.priority_score.desc(), QueuedJob.queued_at.desc())
+                    .limit(_SCHEDULER_CANDIDATES)
+                ).scalars().all()
+
+                ap_settings = AutopilotSettings.from_config(cfg)
+                recent = _recent_applied_companies(db, cfg.user_id, ap_settings.company_cooldown_days)
+                picked = 0
+                for job in candidates:
+                    if picked >= remaining:
+                        break
+                    hold = scheduler_hold_reason(job, ap_settings, recent, cfg.company_blacklist or [])
+                    if hold:
+                        note = f"{HOLD_PREFIX}{hold}"
+                        if job.error_message != note:
+                            job.error_message = note
+                        held += 1
+                        continue
+                    mark_claimed(job)
+                    to_dispatch.append((str(job.id), str(cfg.user_id)))
+                    picked += 1
+                    # One job per company per run — the cooldown starts with this one.
+                    if ap_settings.company_cooldown_days > 0:
+                        company = normalize_company(job.company_name)
+                        if company:
+                            recent.add(company)
+            except Exception:
+                # One bad user row must not stop auto-apply for everyone after it.
+                logger.exception("auto_apply_scheduled_users_task: user %s failed", cfg.user_id)
+        # Commit the claims BEFORE the tasks start, so no task sees a stale status.
         db.commit()
 
-    logger.info("auto_apply_scheduled_users_task: dispatched=%d", dispatched)
-    return {"dispatched": dispatched}
+    for job_id, uid in to_dispatch:
+        cloud_auto_apply_task.delay(job_id, uid, trigger="scheduled")
+        dispatched += 1
+
+    logger.info("auto_apply_scheduled_users_task: dispatched=%d held=%d", dispatched, held)
+    return {"dispatched": dispatched, "held": held}
 
 
 # ─── Career page scanner ──────────────────────────────────────────────────────

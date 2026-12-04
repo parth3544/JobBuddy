@@ -34,3 +34,9 @@ tsconfig.tsbuildinfo
 
 # OS
 .DS_Store
+
+# Runtime state and build output (do not commit)
+backend/celerybeat-schedule*
+backend/logs/
+*.log
+backend/uploads/

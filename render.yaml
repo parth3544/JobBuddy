@@ -6,20 +6,9 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     healthCheckPath: /health
-    dockerCommand: >
-      sh -c "python -c '
-      import asyncio
-      from sqlalchemy import inspect
-      from app.database import engine, Base
-      import app.models
-      async def init():
-          async with engine.begin() as conn:
-              has_users = await conn.run_sync(lambda c: inspect(c).has_table(\"users\"))
-              if not has_users:
-                  await conn.run_sync(Base.metadata.create_all)
-      asyncio.run(init())
-      ' && alembic stamp head || alembic upgrade head &&
-      uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"
+    # start.sh creates tables on a fresh DB (then stamps), runs real Alembic
+    # migrations on an existing DB, and starts the embedded Celery worker.
+    dockerCommand: sh start.sh
     envVars:
       - key: DEBUG
         value: "false"

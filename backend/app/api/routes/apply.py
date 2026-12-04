@@ -20,12 +20,11 @@ from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
 from pydantic import BaseModel
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
+from app.limiter import limiter
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.profile import UserProfile, QAPair, LLMSettings, SavedResume
@@ -37,7 +36,6 @@ from app.services.qa_dedup import find_matching_qa
 from app.services.resume_ranker import rank_resumes_for_job
 
 router = APIRouter()
-limiter = Limiter(key_func=get_remote_address)
 
 LOW_CONFIDENCE_THRESHOLD = 0.6
 

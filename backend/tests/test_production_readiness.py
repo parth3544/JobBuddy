@@ -38,13 +38,36 @@ def test_validate_production_secrets_allows_strong_keys_or_debug():
     s_dev.validate_production_secrets()
 
 
-def test_get_cors_origins_parses_comma_list_and_includes_extension():
-    s = Settings(cors_origins="https://app.jobbuddy.io, https://staging.jobbuddy.io")
+def test_get_cors_origins_parses_comma_list_and_drops_extension_wildcard():
+    # Starlette matches allow_origins exactly, so the wildcard never worked there;
+    # extension origins are matched by get_cors_origin_regex() instead.
+    s = Settings(cors_origins="https://app.jobbuddy.io, https://staging.jobbuddy.io, chrome-extension://*")
     assert s.get_cors_origins() == [
         "https://app.jobbuddy.io",
         "https://staging.jobbuddy.io",
-        "chrome-extension://*",
     ]
+
+
+def test_cors_origin_regex_matches_extension_ids():
+    import re
+
+    any_ext = re.compile(Settings().get_cors_origin_regex())
+    assert any_ext.match("chrome-extension://" + "a" * 32)
+    assert not any_ext.match("https://evil.example")
+
+    pinned = re.compile(Settings(cors_extension_ids="b" * 32).get_cors_origin_regex())
+    assert pinned.match("chrome-extension://" + "b" * 32)
+    assert not pinned.match("chrome-extension://" + "a" * 32)
+
+
+def test_validate_production_secrets_rejects_env_example_placeholder():
+    s = Settings(
+        debug=False,
+        secret_key="replace-with-openssl-rand-hex-32",
+        encryption_key="prod-encryption-key-with-plenty-of-entropy-12",
+    )
+    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+        s.validate_production_secrets()
 
 
 def test_register_request_requires_min_password_length():

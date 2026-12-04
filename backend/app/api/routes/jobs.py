@@ -32,6 +32,12 @@ from app.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.job_search import JobSearchConfig, QueuedJob
+from app.services.apply_quota import (
+    DEFAULT_MAX_DAILY,
+    consume_slot_stmt,
+    mark_claimed,
+    remaining_slots,
+)
 from app.services.career_pages import (
     normalize_career_pages,
     extract_career_page_urls,
@@ -75,6 +81,10 @@ class JobSearchConfigRequest(BaseModel):
     # Auto-pilot
     auto_pilot_enabled: bool = False
     auto_submit_delay: int = Field(default=5, ge=3, le=30)
+    # Smart autopilot guardrails — see app/services/autopilot_policy.py
+    autopilot_min_match_score: int = Field(default=4, ge=1, le=5)
+    autopilot_allow_ai_answers: bool = False
+    autopilot_company_cooldown_days: int = Field(default=30, ge=0, le=365)
     # Platforms to auto-search (defaults to LinkedIn only for backwards compat)
     platforms: list[str] = Field(default_factory=lambda: ["linkedin"])
     # How many days back each scraper should look for new postings
@@ -103,6 +113,9 @@ class JobSearchConfigResponse(BaseModel):
     youtube_sources: list[str]
     auto_pilot_enabled: bool
     auto_submit_delay: int
+    autopilot_min_match_score: int = 4
+    autopilot_allow_ai_answers: bool = False
+    autopilot_company_cooldown_days: int = 30
     platforms: list[str]
     search_days: int
 
@@ -280,6 +293,9 @@ async def save_search_config(
         "youtube_sources": body.youtube_sources,
         "auto_pilot_enabled": body.auto_pilot_enabled,
         "auto_submit_delay": body.auto_submit_delay,
+        "autopilot_min_match_score": body.autopilot_min_match_score,
+        "autopilot_allow_ai_answers": body.autopilot_allow_ai_answers,
+        "autopilot_company_cooldown_days": body.autopilot_company_cooldown_days,
         "platforms": body.platforms or ["linkedin"],
         "search_days": body.search_days,
     }
@@ -342,6 +358,12 @@ def _config_to_response(cfg: JobSearchConfig) -> JobSearchConfigResponse:
         youtube_sources=cfg.youtube_sources or [],
         auto_pilot_enabled=cfg.auto_pilot_enabled,
         auto_submit_delay=cfg.auto_submit_delay or 5,
+        autopilot_min_match_score=getattr(cfg, "autopilot_min_match_score", None) or 4,
+        autopilot_allow_ai_answers=bool(getattr(cfg, "autopilot_allow_ai_answers", False)),
+        autopilot_company_cooldown_days=(
+            30 if getattr(cfg, "autopilot_company_cooldown_days", None) is None
+            else cfg.autopilot_company_cooldown_days
+        ),
         platforms=cfg.platforms or ["linkedin"],
         search_days=cfg.search_days or 7,
     )
@@ -695,10 +717,9 @@ async def mark_job_applying(
     """Called by the extension auto-pilot just before it opens a job tab."""
     job = await _get_job(job_id, current_user.id, db)
     if job.status == "queued":
-        job.status = "applying"
-        # Timestamp the claim — the worker sweeper requeues 'applying' jobs
+        # Stamps the claim time — the worker sweeper requeues 'applying' jobs
         # stranded over an hour (extension crashed / tab killed mid-apply).
-        job.processed_at = datetime.utcnow()
+        mark_claimed(job)
         await db.commit()
     return {"status": job.status, "id": job_id}
 
@@ -710,28 +731,14 @@ async def mark_job_done(
     db: AsyncSession = Depends(get_db),
 ):
     """Called by the Chrome extension after it successfully submits a job application."""
-    from datetime import date
-    from sqlalchemy import update
     job = await _get_job(job_id, current_user.id, db)
     already_done = job.status == "done"
     job.status = "done"
     job.processed_at = datetime.utcnow()
     if not already_done:
-        now = datetime.utcnow()
-        # Lazily reset daily counter if last reset was on an earlier UTC day
-        if current_user.last_apply_reset and current_user.last_apply_reset.date() < date.today():
-            await db.execute(
-                update(User)
-                .where(User.id == current_user.id)
-                .values(daily_apply_count=1, last_apply_reset=now)
-            )
-        else:
-            # Atomic increment — avoids race condition when two tabs call /done simultaneously
-            await db.execute(
-                update(User)
-                .where(User.id == current_user.id)
-                .values(daily_apply_count=User.daily_apply_count + 1)
-            )
+        # Atomic increment with the day reset in the same UPDATE — two tabs that
+        # call /done at the same time both count, and a NULL reset date is safe.
+        await db.execute(consume_slot_stmt(current_user.id))
     await db.commit()
     return {"status": "done", "id": job_id}
 
@@ -815,6 +822,15 @@ class BulkAutoApplyRequest(BaseModel):
     ids: list[str]
 
 
+async def _remaining_apply_slots(user: User, db: AsyncSession) -> int:
+    """Planning read of today's free apply slots (the task reserves atomically)."""
+    cfg = (
+        await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == user.id))
+    ).scalar_one_or_none()
+    max_daily = cfg.max_daily_applies if cfg else DEFAULT_MAX_DAILY
+    return remaining_slots(user.daily_apply_count, user.last_apply_reset, max_daily)
+
+
 @router.post("/queue/{job_id}/auto-apply")
 async def trigger_cloud_auto_apply(
     job_id: str,
@@ -829,9 +845,14 @@ async def trigger_cloud_auto_apply(
     if job.status not in ("queued", "paused", "failed"):
         raise HTTPException(status_code=400, detail=f"Job is already '{job.status}'.")
 
+    if await _remaining_apply_slots(current_user, db) <= 0:
+        raise HTTPException(
+            status_code=429,
+            detail="Daily apply limit reached. The job stays queued for the next run.",
+        )
+
     from app.worker.tasks import cloud_auto_apply_task
-    job.status = "applying"
-    job.error_message = None
+    mark_claimed(job)
     await db.commit()
     task = cloud_auto_apply_task.delay(str(job.id), str(current_user.id))
     return {"status": "applying", "id": job_id, "task_id": task.id}
@@ -863,17 +884,29 @@ async def trigger_cloud_auto_apply_bulk(
         )
     )
     jobs = res.scalars().all()
+    # Keep the caller's selection order, then send only as many jobs as there
+    # are slots left today. Each task still reserves its slot atomically; this
+    # cap only stops us from claiming jobs that would be turned away.
+    order = {jid: i for i, jid in enumerate(parsed_ids)}
+    jobs = sorted(jobs, key=lambda j: order.get(j.id, len(order)))
+    remaining = await _remaining_apply_slots(current_user, db)
     dispatched: list[str] = []
-    for job in jobs:
-        job.status = "applying"
-        job.error_message = None
+    for job in jobs[:remaining]:
+        mark_claimed(job)
         dispatched.append(str(job.id))
+    deferred = [str(j.id) for j in jobs[remaining:]]
     await db.commit()
 
     for jid in dispatched:
         cloud_auto_apply_task.delay(jid, str(current_user.id))
 
-    return {"dispatched": len(dispatched), "ids": dispatched}
+    return {
+        "dispatched": len(dispatched),
+        "ids": dispatched,
+        "deferred": len(deferred),
+        "deferred_ids": deferred,
+        "remaining_today": max(0, remaining - len(dispatched)),
+    }
 
 
 @router.post("/queue/{job_id}/tailor-resume")
@@ -1357,14 +1390,10 @@ async def analyze_job_match(
     Use the user's LLM to score how well this job fits their profile.
     Saves the result on the QueuedJob row for future display.
     """
-    import json
-    import re as _re
+    from app.models.profile import UserProfile, LLMSettings
+    from app.services.job_match import MatchScoringError, score_job_match
 
     job = await _get_job(job_id, current_user.id, db)
-
-    # Load user profile
-    from app.models.profile import UserProfile, LLMSettings
-    from app.services.crypto import decrypt
 
     profile_res = await db.execute(
         select(UserProfile).where(UserProfile.user_id == current_user.id)
@@ -1373,7 +1402,6 @@ async def analyze_job_match(
     if not profile:
         raise HTTPException(status_code=400, detail="Complete your profile first")
 
-    # Load LLM settings
     llm_res = await db.execute(
         select(LLMSettings).where(LLMSettings.user_id == current_user.id)
     )
@@ -1381,72 +1409,12 @@ async def analyze_job_match(
     if not llm_cfg or not llm_cfg.encrypted_api_key:
         raise HTTPException(status_code=400, detail="Configure an LLM API key in Settings first")
 
-    api_key = decrypt(llm_cfg.encrypted_api_key)
-
-    # Build profile summary
-    resume_snippet = (profile.resume_text or "")[:3000]
-    structured = profile.structured_data or {}
-    skills = structured.get("skills", [])
-    exp = structured.get("experience", [])
-    exp_summary = "; ".join(
-        f"{e.get('title','')} at {e.get('company','')}" for e in (exp[:3] if isinstance(exp, list) else [])
-    )
-
-    prompt = f"""You are a career advisor. Analyze whether this user should apply for this job.
-
-USER PROFILE:
-Name: {profile.full_name or "Not provided"}
-Skills: {", ".join(skills) if skills else "See resume"}
-Recent experience: {exp_summary or "See resume"}
-Resume/Bio:
-{resume_snippet}
-
-JOB LISTING:
-Title: {job.job_title or "Unknown"}
-Company: {job.company_name or "Unknown"}
-Location: {job.location or "Unknown"}
-Salary: {job.salary_text or "Not specified"}
-Description: {job.description_snippet or "Not available"}
-
-Rate the match and respond with ONLY valid JSON (no markdown):
-{{
-  "score": <1-5>,
-  "verdict": "<apply|maybe|skip>",
-  "reason": "<1-2 sentence explanation why they should or shouldn't apply>",
-  "missing": ["<skill or requirement they lack>"]
-}}
-
-Score guide: 5=perfect fit, 4=strong match, 3=worth trying, 2=stretch, 1=poor fit.
-verdict: apply(score≥4), maybe(score=3), skip(score≤2)."""
-
-    from app.agent.llm_client import get_llm, get_api_keys, run_with_key_rotation
-    from langchain_core.messages import HumanMessage
-
-    api_keys = get_api_keys(llm_cfg)
-    if not api_keys:
-        raise HTTPException(status_code=400, detail="Configure an LLM API key in Settings first")
-
-    response = await run_with_key_rotation(
-        api_keys,
-        lambda key: get_llm(llm_cfg.provider, key, llm_cfg.model_name).ainvoke([HumanMessage(content=prompt)]),
-    )
-    content = getattr(response, "content", str(response))
-
-    # Parse JSON from response
-    m = _re.search(r'\{[\s\S]*\}', content)
-    if not m:
-        raise HTTPException(status_code=500, detail="LLM returned unexpected format")
     try:
-        data = json.loads(m.group())
-    except json.JSONDecodeError:
-        raise HTTPException(status_code=500, detail="Could not parse LLM response as JSON")
-
-    score = max(1, min(5, int(data.get("score", 3))))
-    verdict = data.get("verdict", "maybe")
-    if verdict not in ("apply", "maybe", "skip"):
-        verdict = "apply" if score >= 4 else ("maybe" if score == 3 else "skip")
-    reason = str(data.get("reason", ""))
-    missing = [str(s) for s in (data.get("missing") or [])]
+        result = await score_job_match(job, profile, llm_cfg)
+    except MatchScoringError as exc:
+        status = 400 if "API key" in str(exc) else 500
+        raise HTTPException(status_code=status, detail=str(exc))
+    score, verdict, reason, missing = result.score, result.verdict, result.reason, result.missing
 
     # Persist on the job row
     job.match_score = score

@@ -52,6 +52,10 @@ class JobSearchConfig(Base):
     # Auto-pilot: extension auto-submits forms without user review
     auto_pilot_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     auto_submit_delay: Mapped[int] = mapped_column(Integer, default=5)    # Seconds countdown before auto-submit
+    # Smart autopilot guardrails (see app/services/autopilot_policy.py)
+    autopilot_min_match_score: Mapped[int] = mapped_column(Integer, default=4, server_default="4")        # 1–5
+    autopilot_allow_ai_answers: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    autopilot_company_cooldown_days: Mapped[int] = mapped_column(Integer, default=30, server_default="30")  # 0 = off
 
     last_run_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
