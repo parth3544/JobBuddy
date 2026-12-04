@@ -23,6 +23,11 @@ export const metadata: Metadata = {
   title: "JobBuddy — your job hunt, mostly done for you",
   description:
     "JobBuddy finds matching jobs, applies where it is safe, and asks you only when it needs you.",
+  icons: {
+    icon: "/logo-v2.svg",
+    shortcut: "/logo-v2.svg",
+    apple: "/logo-v2.svg",
+  },
 };
 
 export const viewport: Viewport = {
