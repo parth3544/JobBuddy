@@ -17,4 +17,11 @@ asyncio.run(init())
 '
 
 alembic stamp head || alembic upgrade head
+
+# On single-container free-tier hosts (e.g. Render), run a lightweight threaded
+# Celery worker in the background so /jobs/trigger and /jobs/scan-posts execute.
+if [ "${DISABLE_EMBEDDED_WORKER:-false}" != "true" ]; then
+    celery -A app.worker.celery_app worker -Q discovery,enrichment,ai --pool=threads --concurrency=3 --loglevel=info &
+fi
+
 exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}"

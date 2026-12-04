@@ -28,19 +28,32 @@ WORKER STARTUP (after docker compose up):
   celery -A app.worker.celery_app worker -Q ai          -c 2 -n ai@%h
   celery -A app.worker.celery_app beat   --loglevel=info
 """
+import ssl
 from celery import Celery
 from celery.schedules import crontab
 
 from app.config import settings
 
+
+def _celery_redis_url(url: str) -> str:
+    if url.startswith("rediss://") and "ssl_cert_reqs=" not in url:
+        sep = "&" if "?" in url else "?"
+        return f"{url}{sep}ssl_cert_reqs=CERT_REQUIRED"
+    return url
+
+
+_REDIS_URL = _celery_redis_url(settings.redis_url)
+_SSL_OPTS = {"ssl_cert_reqs": ssl.CERT_REQUIRED} if _REDIS_URL.startswith("rediss://") else None
+
 celery_app = Celery(
     "job_applier",
-    broker=settings.redis_url,
-    backend=settings.redis_url,
+    broker=_REDIS_URL,
+    backend=_REDIS_URL,
     include=["app.worker.tasks"],
 )
 
 celery_app.conf.update(
+    **({"broker_use_ssl": _SSL_OPTS, "redis_backend_use_ssl": _SSL_OPTS} if _SSL_OPTS else {}),
     task_serializer="json",
     accept_content=["json"],
     result_serializer="json",
