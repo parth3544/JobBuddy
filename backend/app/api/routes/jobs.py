@@ -744,6 +744,56 @@ async def queue_page(
     return QueuePageResponse(items=items, total=len(filtered), offset=offset, limit=limit, facets=facets)
 
 
+class QueueStatusSyncRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/queue/statuses", status_code=200)
+async def sync_queue_statuses(
+    body: QueueStatusSyncRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lightweight status-only sync for already-cached job IDs."""
+    parsed_ids: list[uuid.UUID] = []
+    for raw in body.ids[:200]:
+        try:
+            parsed_ids.append(uuid.UUID(raw))
+        except (ValueError, TypeError):
+            continue
+    if not parsed_ids:
+        return {"statuses": {}}
+
+    rows = (
+        await db.execute(
+            select(
+                QueuedJob.id,
+                QueuedJob.status,
+                QueuedJob.apply_step,
+                QueuedJob.error_message,
+                QueuedJob.match_score,
+                QueuedJob.match_verdict,
+                QueuedJob.match_reason,
+            )
+            .where(QueuedJob.user_id == current_user.id)
+            .where(QueuedJob.id.in_(parsed_ids))
+        )
+    ).all()
+    return {
+        "statuses": {
+            str(r.id): {
+                "status": r.status,
+                "apply_step": r.apply_step,
+                "error_message": r.error_message,
+                "match_score": r.match_score,
+                "match_verdict": r.match_verdict,
+                "match_reason": r.match_reason,
+            }
+            for r in rows
+        }
+    }
+
+
 @router.post("/queue/bulk", status_code=200)
 async def bulk_queue_jobs(
     body: BulkQueueRequest,

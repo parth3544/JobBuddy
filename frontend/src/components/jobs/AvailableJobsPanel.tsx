@@ -18,6 +18,20 @@ const AUTOPILOT_HOLD_PREFIX = "Autopilot held: ";
 // next page when you scroll near the end (see the sentinel below).
 const PAGE_SIZE = 30;
 const EMPTY_FACETS: QueuePage["facets"] = { sources: [], locations: [], levels: [], unscored: 0 };
+const QUEUE_CACHE_TTL_MS = 5 * 60_000;
+
+interface CachedQueueEntry {
+  items: QueuedJobItem[];
+  total: number;
+  facets: QueuePage["facets"];
+  cachedAt: number;
+}
+
+const _queueCache = new Map<string, CachedQueueEntry>();
+
+export function clearJobsPanelCache() {
+  _queueCache.clear();
+}
 
 /** "today", "1 day ago", "3 weeks ago" for a posted date. */
 export function postedAgo(iso: string | null | undefined, now = Date.now()): string | null {
@@ -115,6 +129,16 @@ export function AvailableJobsPanel() {
   } | null>(null);
   const { viewedIds, markViewed } = useViewedJobs();
 
+  const filterKey = JSON.stringify([
+    statusFilter,
+    debouncedQuery,
+    sourceFilter,
+    locationFilter,
+    verdictFilter,
+    levelFilter,
+    sortBy,
+  ]);
+
   const fetchPage = useCallback((offset: number) => api.jobs.getQueuePage({
     status: statusFilter,
     matchConfigLocation: statusFilter === "queued",
@@ -128,9 +152,63 @@ export function AvailableJobsPanel() {
     limit: PAGE_SIZE,
   }), [statusFilter, debouncedQuery, sourceFilter, locationFilter, verdictFilter, levelFilter, sortBy]);
 
-  /** First page for the current filters (replaces the list). */
-  const load = useCallback(() => {
+  const syncCachedStatuses = useCallback(async (itemsToSync: QueuedJobItem[], expectedSeq: number) => {
+    if (!itemsToSync.length || typeof api.jobs.syncStatuses !== "function") return;
+    try {
+      const res = await api.jobs.syncStatuses(itemsToSync.map((j) => j.id));
+      if (expectedSeq !== requestSeq.current) return;
+      const updates = res.statuses || {};
+      setJobs((prev) => {
+        let removed = 0;
+        const next: QueuedJobItem[] = [];
+        for (const j of prev) {
+          const u = updates[j.id];
+          if (!u) {
+            next.push(j);
+            continue;
+          }
+          if (statusFilter && u.status !== statusFilter) {
+            removed++;
+            continue;
+          }
+          next.push({
+            ...j,
+            status: u.status,
+            apply_step: u.apply_step,
+            error_message: u.error_message,
+            match_score: u.match_score ?? j.match_score,
+            match_verdict: u.match_verdict ?? j.match_verdict,
+            match_reason: u.match_reason ?? j.match_reason,
+          });
+        }
+        if (removed > 0) setTotal((t) => Math.max(0, t - removed));
+        const cur = _queueCache.get(filterKey);
+        if (cur) {
+          _queueCache.set(filterKey, {
+            ...cur,
+            items: next,
+            total: Math.max(0, cur.total - removed),
+            cachedAt: Date.now(),
+          });
+        }
+        return next;
+      });
+    } catch { /* keep cached rows on transient sync error */ }
+  }, [filterKey, statusFilter]);
+
+  /** First page for the current filters: hydrates from cache + syncs statuses only when fresh. */
+  const load = useCallback((forceRefresh = false) => {
     const seq = ++requestSeq.current;
+    const cached = !forceRefresh ? _queueCache.get(filterKey) : undefined;
+    if (cached && Date.now() - cached.cachedAt < QUEUE_CACHE_TTL_MS) {
+      setJobs(cached.items);
+      setTotal(cached.total);
+      setFacets(cached.facets);
+      setLoading(false);
+      void syncCachedStatuses(cached.items, seq);
+      return;
+    }
+
     setLoading(true);
     fetchPage(0)
       .then((res) => {
@@ -138,10 +216,16 @@ export function AvailableJobsPanel() {
         setJobs(res.items);
         setTotal(res.total);
         setFacets(res.facets);
+        _queueCache.set(filterKey, {
+          items: res.items,
+          total: res.total,
+          facets: res.facets,
+          cachedAt: Date.now(),
+        });
       })
       .catch(() => {})
       .finally(() => { if (seq === requestSeq.current) setLoading(false); });
-  }, [fetchPage]);
+  }, [fetchPage, filterKey, syncCachedStatuses]);
 
   /** Next page, appended. Called by the scroll sentinel and the "Load more" button. */
   const loadMore = useCallback(() => {
@@ -153,13 +237,21 @@ export function AvailableJobsPanel() {
         if (seq !== requestSeq.current) return;
         setJobs((prev) => {
           const have = new Set(prev.map((j) => j.id));
-          return [...prev, ...res.items.filter((j) => !have.has(j.id))];
+          const merged = [...prev, ...res.items.filter((j) => !have.has(j.id))];
+          const cur = _queueCache.get(filterKey);
+          _queueCache.set(filterKey, {
+            items: merged,
+            total: res.total,
+            facets: cur?.facets ?? res.facets,
+            cachedAt: Date.now(),
+          });
+          return merged;
         });
         setTotal(res.total);
       })
       .catch(() => {})
       .finally(() => setLoadingMore(false));
-  }, [fetchPage, jobs.length, total, loading, loadingMore]);
+  }, [fetchPage, filterKey, jobs.length, total, loading, loadingMore]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -218,8 +310,8 @@ export function AvailableJobsPanel() {
         });
       }
       api.jobs.getSearchStatus().then(setSearchStatus).catch(() => {});
-      setTimeout(() => { load(); }, 6000);
-      setTimeout(() => { load(); }, 18000);
+      setTimeout(() => { load(true); }, 6000);
+      setTimeout(() => { load(true); }, 18000);
     } catch (err) {
       setApplyNotice({ type: "err", text: err instanceof Error ? err.message : "Scan failed." });
     } finally {
@@ -238,7 +330,7 @@ export function AvailableJobsPanel() {
         .then((status) => {
           setSearchStatus(status);
           if (!status.searching && status.pending_enrichment === 0) {
-            load();
+            load(true);
           }
         })
         .catch(() => {});

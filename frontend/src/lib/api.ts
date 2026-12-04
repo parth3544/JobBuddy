@@ -391,7 +391,7 @@ async function parseErrorMessage(res: Response): Promise<string> {
 }
 
 const _preloadCache = new Map<string, { data: unknown; expiresAt: number }>();
-const _PRELOAD_TTL_MS = 10_000;
+const _PRELOAD_TTL_MS = 60_000;
 
 export function clearApiPreloadCache() {
   _preloadCache.clear();
@@ -402,7 +402,7 @@ export function preloadAppData() {
   const targets = [
     "/jobs/config",
     "/jobs/search-status",
-    "/jobs/queue/page?limit=50&offset=0&sort=match&match_config_location=true",
+    "/jobs/queue/page?status=queued&match_config_location=true&level=__config__&order=best&offset=0&limit=30",
     "/jobs/blocked-fields",
     "/jobs/queue/stats",
     "/profile/",
@@ -423,9 +423,9 @@ export function preloadAppData() {
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || "GET").toUpperCase();
-  if (method !== "GET") {
+  if (method !== "GET" && path !== "/jobs/queue/statuses") {
     _preloadCache.clear();
-  } else if (typeof window !== "undefined" && localStorage.getItem("auth_token")) {
+  } else if (method === "GET" && typeof window !== "undefined" && localStorage.getItem("auth_token")) {
     const cached = _preloadCache.get(path);
     if (cached && cached.expiresAt > Date.now()) {
       _preloadCache.delete(path);
@@ -725,6 +725,24 @@ export const api = {
       qs.set("limit", String(p.limit ?? 30));
       return request<QueuePage>(`/jobs/queue/page?${qs.toString()}`);
     },
+    /** Sync only status/score fields for already-cached job IDs. */
+    syncStatuses: (ids: string[]) =>
+      request<{
+        statuses: Record<
+          string,
+          {
+            status: string;
+            apply_step: string | null;
+            error_message: string | null;
+            match_score: number | null;
+            match_verdict: string | null;
+            match_reason: string | null;
+          }
+        >;
+      }>("/jobs/queue/statuses", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      }),
     /** One job with its full description. */
     getJob: (id: string) => request<QueuedJobItem>(`/jobs/queue/${id}`),
     getStats: () => request<QueueStats>("/jobs/queue/stats"),

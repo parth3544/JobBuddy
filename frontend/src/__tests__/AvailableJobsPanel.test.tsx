@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { AvailableJobsPanel } from "@/components/jobs/AvailableJobsPanel";
+import { AvailableJobsPanel, clearJobsPanelCache } from "@/components/jobs/AvailableJobsPanel";
 import { api, QueuedJobItem, QueuePageParams } from "@/lib/api";
 import { postedAgo } from "@/components/jobs/AvailableJobsPanel";
 
@@ -58,6 +58,7 @@ function makeJob(idx: number): QueuedJobItem {
 describe("AvailableJobsPanel server paging & mobile Auto-Apply", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearJobsPanelCache();
     (api.jobs.getConfig as ReturnType<typeof vi.fn>).mockResolvedValue({
       keywords: ["Software Developer"],
       experience_levels: [],
