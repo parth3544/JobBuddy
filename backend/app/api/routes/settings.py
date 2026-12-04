@@ -7,7 +7,7 @@ the raw key — only a masked hint so the user knows a key is saved.
 """
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -719,12 +719,20 @@ async def get_telegram_settings(
 @router.put("/telegram", response_model=TelegramSettingsResponse)
 async def save_telegram_settings(
     body: TelegramSettingsRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.services.telegram_bot import (
+        resolve_public_base_url,
+        set_telegram_webhook_async,
+        telegram_webhook_secret,
+    )
+
     if not body.bot_token.strip() or not body.chat_id.strip():
         raise HTTPException(status_code=400, detail="Both bot_token and chat_id are required")
-    encrypted = encrypt(body.bot_token.strip())
+    raw_token = body.bot_token.strip()
+    encrypted = encrypt(raw_token)
     result = await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))
     s = result.scalar_one_or_none()
     if s:
@@ -737,7 +745,13 @@ async def save_telegram_settings(
             telegram_chat_id=body.chat_id.strip(),
         ))
     await db.commit()
-    hint = body.bot_token[:4] + "..." + body.bot_token[-4:] if len(body.bot_token) > 8 else "****"
+
+    base_url = resolve_public_base_url(str(request.base_url))
+    if base_url:
+        webhook_url = f"{base_url}/telegram/webhook/{telegram_webhook_secret(str(current_user.id))}"
+        await set_telegram_webhook_async(raw_token, webhook_url)
+
+    hint = raw_token[:4] + "..." + raw_token[-4:] if len(raw_token) > 8 else "****"
     return TelegramSettingsResponse(configured=True, chat_id=body.chat_id.strip(), bot_token_hint=hint)
 
 

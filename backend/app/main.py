@@ -14,7 +14,7 @@ from app.log_redaction import install as install_log_redaction
 install_log_redaction()  # never print API keys from request URLs
 from app.database import engine
 from app.limiter import limiter
-from app.api.routes import auth, profile, apply, jobs, history, chat, extension, ats, gmail
+from app.api.routes import auth, profile, apply, jobs, history, chat, extension, ats, gmail, telegram
 from app.api.routes import settings as settings_routes
 
 # Schema migrations are managed by Alembic.
@@ -70,6 +70,7 @@ app.include_router(chat.router, prefix="/chat", tags=["chat"])
 app.include_router(extension.router, prefix="/extension", tags=["extension"])
 app.include_router(ats.router, prefix="/ats", tags=["ats"])
 app.include_router(gmail.router, prefix="/gmail", tags=["gmail"])
+app.include_router(telegram.router, prefix="/telegram", tags=["telegram"])
 
 
 @app.get("/health")

@@ -1070,6 +1070,9 @@ def enrich_queued_job_task(self, job_id: str, user_id: str) -> dict:
         job.enriched_at = datetime.utcnow()
         db.commit()
         final_status = job.status  # capture BEFORE session closes and object detaches
+        if final_status == "queued":
+            from app.services.telegram_bot import notify_new_job_sync
+            notify_new_job_sync(db, user_id, job)
 
     return {
         "job_id": job_id,
