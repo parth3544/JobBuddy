@@ -526,6 +526,27 @@ async def _load_queue_rows(
     return jobs, cfg
 
 
+async def _recover_stale_applying(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Reset jobs stuck in 'applying' for >10 min (worker restart/crash) back to 'failed'."""
+    from datetime import timedelta
+    from sqlalchemy import or_, update
+    cutoff = datetime.utcnow() - timedelta(minutes=10)
+    res = await db.execute(
+        update(QueuedJob)
+        .where(
+            QueuedJob.user_id == user_id,
+            QueuedJob.status == "applying",
+            or_(QueuedJob.processed_at.is_(None), QueuedJob.processed_at < cutoff),
+        )
+        .values(
+            status="failed",
+            error_message="Timed out in worker (restart/redeploy) — click Retry",
+        )
+    )
+    if res.rowcount:
+        await db.commit()
+
+
 @router.get("/queue", response_model=list[QueuedJobResponse])
 async def list_queue(
     status: str | None = None,
@@ -543,6 +564,7 @@ async def list_queue(
     sees jobs that have passed full config matching. Pass include_pending=true to see them.
     slim=true leaves out the full description (the dashboard uses /queue/page instead).
     """
+    await _recover_stale_applying(db, current_user.id)
     jobs, _ = await _load_queue_rows(
         db, current_user, status, include_pending, match_config_location, limit=limit,
         need_description=not slim,
@@ -816,6 +838,7 @@ async def queue_stats(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _recover_stale_applying(db, current_user.id)
     # GROUP BY in SQL: the old version loaded every row (with descriptions) to count them.
     rows = (
         await db.execute(

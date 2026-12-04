@@ -149,7 +149,7 @@ export function QueuePanel() {
       {/* Stats row */}
       {stats && (
         <div className="flex flex-wrap gap-2 mb-4">
-          {(["queued", "applying", "done", "failed", "skipped", "paused"] as const).map((s) => (
+          {(["queued", "applying", "done", "failed", "skipped"] as const).map((s) => (
             <button
               key={s}
               onClick={() => setStatusFilter(statusFilter === s ? "" : s)}
