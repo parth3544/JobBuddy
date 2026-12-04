@@ -1,0 +1,77 @@
+import { NextRequest, NextResponse } from "next/server";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+function resolveBackendOrigin(): string {
+  const raw =
+    process.env.BACKEND_URL ||
+    process.env.NEXT_PUBLIC_API_URL ||
+    "http://localhost:8000";
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return raw.replace(/\/+$/, "");
+  }
+}
+
+async function proxy(
+  req: NextRequest,
+  context: { params: { path: string[] } }
+): Promise<NextResponse> {
+  const origin = resolveBackendOrigin();
+  const segments = context.params.path ?? [];
+  const hadTrailingSlash = req.nextUrl.pathname.endsWith("/") && segments.length > 0;
+  const targetPath = `/${segments.join("/")}${hadTrailingSlash ? "/" : ""}`;
+  const targetUrl = `${origin}${targetPath}${req.nextUrl.search}`;
+
+  const headers = new Headers();
+  const contentType = req.headers.get("content-type");
+  const authorization = req.headers.get("authorization");
+  const accept = req.headers.get("accept");
+  if (contentType) headers.set("content-type", contentType);
+  if (authorization) headers.set("authorization", authorization);
+  if (accept) headers.set("accept", accept);
+
+  const method = req.method.toUpperCase();
+  const body =
+    method === "GET" || method === "HEAD" ? undefined : await req.arrayBuffer();
+
+  try {
+    const upstream = await fetch(targetUrl, {
+      method,
+      headers,
+      body,
+      redirect: "manual",
+    });
+
+    const resHeaders = new Headers();
+    const upContentType = upstream.headers.get("content-type");
+    const upDisposition = upstream.headers.get("content-disposition");
+    if (upContentType) resHeaders.set("content-type", upContentType);
+    if (upDisposition) resHeaders.set("content-disposition", upDisposition);
+
+    if (upstream.status === 204 || upstream.status === 304) {
+      return new NextResponse(null, { status: upstream.status, headers: resHeaders });
+    }
+
+    const resBody = await upstream.arrayBuffer();
+    return new NextResponse(resBody, {
+      status: upstream.status,
+      headers: resHeaders,
+    });
+  } catch (err) {
+    console.error(`[api-proxy] Failed to reach ${targetUrl}:`, err);
+    return NextResponse.json(
+      { detail: "Backend service unavailable" },
+      { status: 502 }
+    );
+  }
+}
+
+export const GET = proxy;
+export const POST = proxy;
+export const PUT = proxy;
+export const PATCH = proxy;
+export const DELETE = proxy;
+export const OPTIONS = proxy;
