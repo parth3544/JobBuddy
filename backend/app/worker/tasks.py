@@ -2831,46 +2831,46 @@ def _extract_jobs_from_html(
     3. Heuristic link extraction as last resort.
     """
     # ATS detection first — bypasses JS rendering and nav-link noise entirely
-    exp_levels = list(cfg.experience_levels or [])
+    exp_levels = list(cfg.experience_levels or []) if cfg else []
     ats_jobs = _ats_extract_jobs(html, base_url, keywords_lower, exp_levels)
     if ats_jobs is not None:
         return ats_jobs
 
-    # Cache LLM results per user + search filters + URL + HTML fingerprint so
-    # repeated scans by the same user don't burn API calls, while different users
-    # or search criteria never bleed into each other.
-    cache_material = (
-        f"{cfg.user_id}:{','.join(sorted(keywords_lower))}:{cfg.location or ''}:"
-        f"{base_url}:{html[:2000]}"
-    )
-    cache_key = hashlib.sha256(cache_material.encode()).hexdigest()[:16]
-    if cache_key in _career_page_cache:
-        logger.info("Career page LLM cache hit: %s", base_url)
-        return _career_page_cache[cache_key]
+    if cfg:
+        # Cache LLM results per user + search filters + URL + HTML fingerprint so
+        # repeated scans by the same user don't burn API calls, while different users
+        # or search criteria never bleed into each other.
+        cache_material = (
+            f"{cfg.user_id}:{','.join(sorted(keywords_lower))}:{cfg.location or ''}:"
+            f"{base_url}:{html[:2000]}"
+        )
+        cache_key = hashlib.sha256(cache_material.encode()).hexdigest()[:16]
+        if cache_key in _career_page_cache:
+            logger.info("Career page LLM cache hit: %s", base_url)
+            return _career_page_cache[cache_key]
 
-    # Try LLM extraction
-    llm_jobs: list[dict] | None = None
-    try:
-        from app.models.profile import LLMSettings
-        from app.services.crypto import decrypt
+        # Try LLM extraction
+        llm_jobs: list[dict] | None = None
+        try:
+            from app.models.profile import LLMSettings
 
-        with _sync_session() as db2:
-            from sqlalchemy import select as sa_select
-            llm_cfg = db2.execute(
-                sa_select(LLMSettings).where(LLMSettings.user_id == cfg.user_id)
-            ).scalar_one_or_none()
+            with _sync_session() as db2:
+                from sqlalchemy import select as sa_select
+                llm_cfg = db2.execute(
+                    sa_select(LLMSettings).where(LLMSettings.user_id == cfg.user_id)
+                ).scalar_one_or_none()
 
-        if llm_cfg and llm_cfg.encrypted_api_key:
-            llm_jobs = _llm_extract_jobs(html, base_url, keywords_lower, llm_cfg, cfg)
-    except Exception as e:
-        logger.debug("LLM extraction unavailable: %s — using heuristics", e)
+            if llm_cfg and llm_cfg.encrypted_api_key:
+                llm_jobs = _llm_extract_jobs(html, base_url, keywords_lower, llm_cfg, cfg)
+        except Exception as e:
+            logger.debug("LLM extraction unavailable: %s — using heuristics", e)
 
-    if llm_jobs is not None:
-        # Evict oldest entry when cache is full to keep memory bounded
-        if len(_career_page_cache) >= 500:
-            _career_page_cache.pop(next(iter(_career_page_cache)))
-        _career_page_cache[cache_key] = llm_jobs
-        return llm_jobs
+        if llm_jobs:
+            # Evict oldest entry when cache is full to keep memory bounded
+            if len(_career_page_cache) >= 500:
+                _career_page_cache.pop(next(iter(_career_page_cache)))
+            _career_page_cache[cache_key] = llm_jobs
+            return llm_jobs
 
     return _heuristic_extract_jobs(html, base_url, keywords_lower, exp_levels)
 
@@ -2954,11 +2954,11 @@ def _heuristic_extract_jobs(
         level_matches_config, infer_user_categories, category_excluded,
     )
 
-    # URL must contain a job-specific path segment AND a slug/id after it
+    # URL must contain a job-specific path segment AND a slug/id (or query job ID like ?gh_jid=...)
     _JOB_URL_RE = re.compile(
         r"/(job|jobs|career|careers|position|positions|opening|openings"
         r"|vacancy|vacancies|role|roles|posting|postings|opportunity)"
-        r"/[^/?#]{3,}",
+        r"(?:/[^/?#]{3,}|/?\?(?:gh_jid|job_?id|req(?:id)?|id|opening|position)=[^&#]{2,})",
         re.IGNORECASE,
     )
     _SKIP_URL_RE = re.compile(
@@ -3003,9 +3003,9 @@ def _heuristic_extract_jobs(
         re.IGNORECASE | re.DOTALL,
     ):
         href = m.group(1).strip()
-        text = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group(2))).strip()
 
-        if not href or not text or len(text) < 8 or len(text) > 120:
+        if not href or not text or len(text) < 8 or len(text) > 180:
             continue
         if _TEMPLATE_RE.search(text) or _TEMPLATE_RE.search(href):
             continue
