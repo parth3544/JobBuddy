@@ -277,7 +277,18 @@ export function AvailableJobsPanel() {
   function dropJobs(ids: Set<string>) {
     setJobs((prev) => {
       const next = prev.filter((j) => !ids.has(j.id));
-      setTotal((t) => Math.max(0, t - (prev.length - next.length)));
+      const dropped = prev.length - next.length;
+      setTotal((t) => Math.max(0, t - dropped));
+      const cur = _queueCache.get(filterKey);
+      _queueCache.clear();
+      if (cur) {
+        _queueCache.set(filterKey, {
+          ...cur,
+          items: next,
+          total: Math.max(0, cur.total - dropped),
+          cachedAt: Date.now(),
+        });
+      }
       return next;
     });
   }
@@ -338,6 +349,18 @@ export function AvailableJobsPanel() {
     return () => clearInterval(timer);
   }, [isSearchingOrEnriching]);
 
+  const hasApplyingJobs = jobs.some((j) => j.status === "applying");
+  useEffect(() => {
+    if (!hasApplyingJobs) return;
+    const timer = setInterval(() => {
+      void syncCachedStatuses(
+        jobs.filter((j) => j.status === "applying"),
+        requestSeq.current,
+      );
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [hasApplyingJobs, jobs, syncCachedStatuses]);
+
   const configLevels   = cfg?.experience_levels ?? [];
   const configJobTypes = cfg?.job_types ?? [];
   const configKeywords = cfg?.keywords ?? [];
@@ -370,6 +393,7 @@ export function AvailableJobsPanel() {
     setClearing(true);
     try {
       await api.jobs.clearAllQueue();
+      _queueCache.clear();
       setJobs([]);
       setTotal(0);
       setSelected(new Set());
@@ -1038,7 +1062,7 @@ export function AvailableJobsPanel() {
                 ) : job.status === "paused" || job.status === "failed" ? (
                   <button
                     type="button"
-                    onClick={() => api.jobs.retryJob(job.id).then(load).catch(() => {})}
+                    onClick={() => api.jobs.retryJob(job.id).then(() => { clearJobsPanelCache(); load(true); }).catch(() => {})}
                     className="h-10 px-4 inline-flex items-center justify-center rounded-control bg-marigold-soft text-marigold-ink border border-marigold/50 text-sm font-semibold hover:bg-marigold-soft/70 sm:w-full"
                   >
                     Try again
