@@ -51,6 +51,18 @@ def low_memory_mode() -> bool:
     )
 
 
+def scraping_browser_disabled() -> bool:
+    """
+    True on low-memory hosts: job-board scrapers must not open Chromium there.
+
+    One heavy page (Indeed's anti-bot JS, Google results) in a browser, next to
+    uvicorn and the worker, pushed the 512 MB instance over the limit and got
+    it killed mid-scan. Scrapers fall back to their HTTP/API paths instead;
+    cloud auto-apply and PDF rendering still use the one browser slot.
+    """
+    return low_memory_mode()
+
+
 class BrowserSlotTimeout(RuntimeError):
     """No browser slot became free in time (another browser is still running)."""
 

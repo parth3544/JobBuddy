@@ -9,6 +9,9 @@ from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 
 from app.config import settings
+from app.log_redaction import install as install_log_redaction
+
+install_log_redaction()  # never print API keys from request URLs
 from app.database import engine
 from app.limiter import limiter
 from app.api.routes import auth, profile, apply, jobs, history, chat, extension, ats, gmail

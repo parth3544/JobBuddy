@@ -107,3 +107,13 @@ def test_github_no_path_segment():
     r = parse_resume(text)
     # "issues" is in the exclusion list, so this should be None
     assert r.github_url is None or "issues" not in r.github_url
+
+
+def test_skill_sub_labels_are_not_part_of_skills():
+    """Regression: 'Languages: Java' became a job search keyword."""
+    from app.rag.resume_parser import parse_resume
+
+    text = "Jane Doe\njane@example.com\n\nSKILLS\nLanguages: Java, Python\nFrameworks/Libraries: React, Django\n\nEXPERIENCE\nDev at X"
+    skills = parse_resume(text).skills
+    assert "Java" in skills and "React" in skills
+    assert not any(":" in s for s in skills)

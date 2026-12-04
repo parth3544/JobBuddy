@@ -213,8 +213,11 @@ async def _playwright_fetch_batch(
     Reuse a single Chromium browser across Indeed combo URLs.
     Stops immediately if Cloudflare blocks the session.
     """
+    from app.services.browser_limits import launch_chromium, scraping_browser_disabled
+    if scraping_browser_disabled():
+        logger.info("Skipping headless-browser scrape on a low-memory host")
+        return []
     from playwright.async_api import async_playwright
-    from app.services.browser_limits import launch_chromium
 
     raw_jobs: list[dict] = []
     seen_urls: set[str] = set()

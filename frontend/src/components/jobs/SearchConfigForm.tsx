@@ -82,6 +82,8 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
   const [loaded, setLoaded]   = useState(false);
   const [serpConfigured, setSerpConfigured]         = useState(false);
   const [wellfoundConfigured, setWellfoundConfigured] = useState(false);
+  // null = not loaded yet: do not flash the "token missing" warning before we know.
+  const [accioConfigured, setAccioConfigured] = useState<boolean | null>(null);
   const [showAdvanced, setShowAdvanced]               = useState(false);
   const [catalog, setCatalog]                         = useState<CareerCatalogResponse | null>(null);
   const [catalogSearch, setCatalogSearch]             = useState("");
@@ -100,6 +102,9 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
     api.settings.getWellfoundToken()
       .then((r) => setWellfoundConfigured(r.configured))
       .catch(() => {});
+    api.settings.getAccioJobsToken()
+      .then((r) => setAccioConfigured(r.configured))
+      .catch(() => setAccioConfigured(null));
   }, []);
 
   function toggleLevel(level: string) {
@@ -288,7 +293,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
               <Link href="/settings?tab=keys" className="underline font-medium">Configure SerpAPI in AI &amp; Keys</Link> or use the Chrome extension.
             </p>
           )}
-          {form.platforms?.includes("acciojobs") && (
+          {form.platforms?.includes("acciojobs") && accioConfigured === false && (
             <p className="text-xs text-amber-700 mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-control">
               AccioJobs requires a session token for background search and is skipped automatically if none is saved.{" "}
               <Link href="/settings?tab=cookies" className="underline font-medium">Configure in Platform Cookies</Link>.

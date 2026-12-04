@@ -35,6 +35,7 @@ from app.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.job_search import JobSearchConfig, QueuedJob
+from app.rag.resume_parser import SKILL_LABEL_RE
 from app.services.apply_quota import (
     DEFAULT_MAX_DAILY,
     consume_slot_stmt,
@@ -285,7 +286,8 @@ async def save_search_config(
             )
 
     fields = {
-        "keywords": body.keywords,
+        # Strip resume sub-labels ("Languages: Java" -> "Java") and blanks.
+        "keywords": [k for k in (SKILL_LABEL_RE.sub("", kw or "").strip() for kw in body.keywords) if k],
         "location": body.location,
         "remote_only": body.remote_only,
         "experience_levels": body.experience_levels,

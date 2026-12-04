@@ -233,8 +233,11 @@ async def _playwright_google_search(
     recency: str = "d",
 ) -> list[dict]:
     """Google search via Playwright when no SerpAPI key is configured."""
+    from app.services.browser_limits import launch_chromium, scraping_browser_disabled
+    if scraping_browser_disabled():
+        logger.info("Skipping headless-browser scrape on a low-memory host")
+        return []
     from playwright.async_api import async_playwright
-    from app.services.browser_limits import launch_chromium
     results = []
     # tbs=qdr:d = past 24h
     tbs = f"&tbs=qdr:{recency}" if recency else ""
@@ -557,8 +560,11 @@ async def _playwright_linkedin_profile(
     Scrape a LinkedIn profile's recent activity page using an authenticated session.
     The li_at cookie is injected so LinkedIn serves actual post content.
     """
+    from app.services.browser_limits import launch_chromium, scraping_browser_disabled
+    if scraping_browser_disabled():
+        logger.info("Skipping headless-browser scrape on a low-memory host")
+        return []
     from playwright.async_api import async_playwright
-    from app.services.browser_limits import launch_chromium
 
     results: list[PostJob] = []
     seen: set[str] = set()
@@ -823,8 +829,11 @@ def scrape_youtube_channel(
 
 
 async def _playwright_youtube_scrape(channel_url: str, keywords: list[str], max_results: int) -> list[PostJob]:
+    from app.services.browser_limits import launch_chromium, scraping_browser_disabled
+    if scraping_browser_disabled():
+        logger.info("Skipping headless-browser scrape on a low-memory host")
+        return []
     from playwright.async_api import async_playwright
-    from app.services.browser_limits import launch_chromium
     results: list[PostJob] = []
 
     # Normalise to /videos tab

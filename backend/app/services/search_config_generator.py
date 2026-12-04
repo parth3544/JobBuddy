@@ -54,6 +54,12 @@ class GeneratedSearchConfig:
     model_used: str | None = None
 
 
+def _clean_keyword(k: str) -> str:
+    """'Languages: Java' -> 'Java'. Resume section labels must not reach job search."""
+    from app.rag.resume_parser import SKILL_LABEL_RE
+    return SKILL_LABEL_RE.sub("", k or "").strip()
+
+
 def _dedupe_preserve_order(items: list[str], limit: int | None = None) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
@@ -93,7 +99,7 @@ def _years_to_experience_levels(years: int | None) -> list[str]:
 
 def _fallback_from_resume(resume_text: str) -> GeneratedSearchConfig:
     parsed = parse_resume(resume_text)
-    keywords = _dedupe_preserve_order(parsed.skills, limit=6)
+    keywords = _dedupe_preserve_order([_clean_keyword(k) for k in parsed.skills], limit=6)
     if not keywords:
         keywords = ["Software Engineer"]
 
@@ -130,7 +136,7 @@ def _normalize_llm_payload(
 
     raw_keywords = data.get("keywords") or []
     keywords = _dedupe_preserve_order(
-        [str(k) for k in raw_keywords if isinstance(k, str)],
+        [_clean_keyword(str(k)) for k in raw_keywords if isinstance(k, str)],
         limit=_MAX_KEYWORDS,
     )
     if not keywords:

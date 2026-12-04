@@ -931,8 +931,11 @@ async def _playwright_search(
     query. Each query gets its own page (tab) opened and closed in sequence.
     URL dedup within the session prevents the same listing appearing from two queries.
     """
+    from app.services.browser_limits import launch_chromium, scraping_browser_disabled
+    if scraping_browser_disabled():
+        logger.info("Skipping headless-browser scrape on a low-memory host")
+        return []
     from playwright.async_api import async_playwright
-    from app.services.browser_limits import launch_chromium
 
     all_jobs: list[dict] = []
     seen_in_session: set[str] = set()

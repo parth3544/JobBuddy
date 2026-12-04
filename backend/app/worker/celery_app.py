@@ -33,6 +33,9 @@ from celery import Celery
 from celery.schedules import crontab
 
 from app.config import settings
+from app.log_redaction import install as install_log_redaction
+
+install_log_redaction()  # httpx logs full URLs; SerpAPI keys were printed in plain text
 
 
 def _celery_redis_url(url: str) -> str:

@@ -142,6 +142,9 @@ def _extract_location(text: str, lines: list[str]) -> str | None:
     return None
 
 
+SKILL_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z &/+\-]{1,30}:\s*")
+
+
 def _extract_skills(text: str) -> list[str]:
     """
     Look for a skills / technologies / stack section and parse the contents.
@@ -162,6 +165,10 @@ def _extract_skills(text: str) -> list[str]:
     for item in items:
         # Remove bullets and extra whitespace
         s = re.sub(r"^[\s\-•·]+", "", item).strip()
+        # Drop a sub-label like "Languages:" / "Frameworks/Libraries:" — it was
+        # kept as part of the first skill ("Languages: Java") and became a job
+        # search keyword.
+        s = SKILL_LABEL_RE.sub("", s).strip()
         if 1 < len(s) < 50 and not re.search(r"^\d+$", s):
             skills.append(s)
 
