@@ -1774,6 +1774,20 @@ async def _get_job(job_id: str, user_id: uuid.UUID, db: AsyncSession) -> QueuedJ
     return job
 
 
+def _normalize_blocked_fields(raw: list | None) -> list[str] | None:
+    if not raw:
+        return None
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            q = str(item.get("question") or item.get("label") or "").strip()
+            if q:
+                out.append(q)
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out or None
+
+
 def _job_to_response(j: QueuedJob, with_description: bool = True) -> QueuedJobResponse:
     return QueuedJobResponse(
         id=str(j.id),
@@ -1787,7 +1801,7 @@ def _job_to_response(j: QueuedJob, with_description: bool = True) -> QueuedJobRe
         description_snippet=j.description_snippet,
         easy_apply=j.easy_apply if j.easy_apply is not None else True,
         source=j.source,
-        blocked_fields=j.blocked_fields,
+        blocked_fields=_normalize_blocked_fields(j.blocked_fields),
         error_message=j.error_message,
         match_score=j.match_score,
         match_reason=j.match_reason,
