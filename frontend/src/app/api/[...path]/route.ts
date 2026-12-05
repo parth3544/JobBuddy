@@ -29,9 +29,13 @@ async function proxy(
   const contentType = req.headers.get("content-type");
   const authorization = req.headers.get("authorization");
   const accept = req.headers.get("accept");
+  const xff = req.headers.get("x-forwarded-for");
+  const realIp = req.headers.get("x-real-ip");
   if (contentType) headers.set("content-type", contentType);
   if (authorization) headers.set("authorization", authorization);
   if (accept) headers.set("accept", accept);
+  if (xff) headers.set("x-forwarded-for", xff);
+  if (realIp) headers.set("x-real-ip", realIp);
 
   const method = req.method.toUpperCase();
   const body =
@@ -55,8 +59,7 @@ async function proxy(
       return new NextResponse(null, { status: upstream.status, headers: resHeaders });
     }
 
-    const resBody = await upstream.arrayBuffer();
-    return new NextResponse(resBody, {
+    return new NextResponse(upstream.body, {
       status: upstream.status,
       headers: resHeaders,
     });

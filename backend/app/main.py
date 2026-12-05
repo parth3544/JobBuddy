@@ -13,7 +13,7 @@ from app.log_redaction import install as install_log_redaction
 
 install_log_redaction()  # never print API keys from request URLs
 from app.database import engine
-from app.limiter import limiter
+from app.limiter import check_global_ip_rate_limit, limiter, real_client_ip
 from app.api.routes import auth, profile, apply, jobs, history, chat, extension, ats, gmail, telegram
 from app.api.routes import settings as settings_routes
 
@@ -37,6 +37,34 @@ app = FastAPI(
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+_BOT_PROBE_PREFIXES = (
+    "/wp-login",
+    "/wp-admin",
+    "/wp-content",
+    "/xmlrpc.php",
+    "/.env",
+    "/.git",
+    "/phpmyadmin",
+)
+
+
+@app.middleware("http")
+async def bot_and_flood_protection(request: Request, call_next):
+    path = request.url.path.lower()
+    if any(path.startswith(p) for p in _BOT_PROBE_PREFIXES):
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+
+    if request.method != "OPTIONS" and path != "/health":
+        ip = real_client_ip(request)
+        if not check_global_ip_rate_limit(ip, limit=120, window_sec=60):
+            return JSONResponse(
+                status_code=429,
+                headers={"Retry-After": "60"},
+                content={"detail": "Too many requests from this IP. Please slow down."},
+            )
+    return await call_next(request)
 
 
 @app.middleware("http")
