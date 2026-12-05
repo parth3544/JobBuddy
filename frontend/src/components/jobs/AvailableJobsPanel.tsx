@@ -291,10 +291,24 @@ export function AvailableJobsPanel() {
 
   useEffect(() => { load(); }, [load]);
 
-  // Config and search status do not depend on the filters: load them once.
+  // Load secondary metadata one by one after the primary job list starts/finishes
   useEffect(() => {
-    api.jobs.getConfig().then(setCfg).catch(() => {});
-    api.jobs.getSearchStatus().then(setSearchStatus).catch(() => {});
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const c = await api.jobs.getConfig();
+        if (!cancelled) setCfg(c);
+      } catch { /* ignore */ }
+      if (cancelled) return;
+      try {
+        const s = await api.jobs.getSearchStatus();
+        if (!cancelled) setSearchStatus(s);
+      } catch { /* ignore */ }
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, []);
 
   // Load the next page when the end of the list scrolls into view.
@@ -386,25 +400,27 @@ export function AvailableJobsPanel() {
     return () => clearInterval(timer);
   }, [isSearchingOrEnriching]);
 
+  const jobsRef = React.useRef(jobs);
+  jobsRef.current = jobs;
   const hasApplyingJobs = jobs.some((j) => j.status === "applying");
   useEffect(() => {
     if (!hasApplyingJobs) return;
     const timer = setInterval(() => {
       void syncCachedStatuses(
-        jobs.filter((j) => j.status === "applying"),
+        jobsRef.current.filter((j) => j.status === "applying"),
         requestSeq.current,
       );
     }, 4000);
     return () => clearInterval(timer);
-  }, [hasApplyingJobs, jobs, syncCachedStatuses]);
+  }, [hasApplyingJobs, syncCachedStatuses]);
 
   const configLevels   = cfg?.experience_levels ?? [];
   const configJobTypes = cfg?.job_types ?? [];
   const configKeywords = cfg?.keywords ?? [];
 
-  const sources = facets.sources;
-  const allDetectedLevels = facets.levels;
-  const locationOptions = facets.locations;
+  const sources = facets?.sources ?? [];
+  const allDetectedLevels = facets?.levels ?? [];
+  const locationOptions = facets?.locations ?? [];
 
   // Search, source, level, location, verdict and sort run on the server.
   // "New / seen" lives in this browser only, so it filters the loaded rows.
@@ -443,14 +459,19 @@ export function AvailableJobsPanel() {
     const unscored = visible.filter((j) => !j.match_score);
     if (!unscored.length) return;
     setAnalyzeWorking(true);
-    for (const job of unscored) {
-      try {
-        const r = await api.jobs.analyzeMatch(job.id);
-        setJobs((prev) => prev.map((j) =>
-          j.id === job.id ? { ...j, match_score: r.score, match_reason: r.reason, match_verdict: r.verdict } : j
-        ));
-      } catch { /* continue on error */ }
-    }
+    let idx = 0;
+    const worker = async () => {
+      while (idx < unscored.length) {
+        const job = unscored[idx++];
+        try {
+          const r = await api.jobs.analyzeMatch(job.id);
+          setJobs((prev) => prev.map((j) =>
+            j.id === job.id ? { ...j, match_score: r.score, match_reason: r.reason, match_verdict: r.verdict } : j
+          ));
+        } catch { /* continue on error */ }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, unscored.length) }, () => worker()));
     setAnalyzeWorking(false);
   }
 
@@ -905,7 +926,24 @@ export function AvailableJobsPanel() {
         </div>
       )}
 
-      {loading && <p className="text-gray-400 text-sm py-6">Loading…</p>}
+      {loading && (
+        <div className="divide-y divide-gray-100" aria-busy="true" aria-label="Loading jobs">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="py-4 px-1 animate-pulse space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="h-4 bg-gray-200 rounded w-2/5" />
+                <div className="h-5 bg-gray-100 rounded-full w-20" />
+              </div>
+              <div className="h-3 bg-gray-100 rounded w-1/3" />
+              <div className="h-3 bg-gray-100 rounded w-4/5" />
+              <div className="flex gap-2 pt-1">
+                <div className="h-7 bg-gray-200 rounded-lg w-24" />
+                <div className="h-7 bg-gray-100 rounded-lg w-24" />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {!loading && visible.length === 0 && (
         <p className="text-gray-400 text-sm py-6">
           {total > 0 || debouncedQuery || sourceFilter || locationFilter || verdictFilter ? "No jobs match these filters. Clear the search or reset the filters." : "No jobs yet. Click Search now, or choose what to look for in Search settings."}

@@ -126,7 +126,22 @@ export function NeedsAnswerPanel() {
     }
   }
 
-  if (loading) return <p className="text-sm text-gray-400">Loading…</p>;
+  if (loading) {
+    return (
+      <div className="space-y-3" aria-busy="true" aria-label="Loading questions">
+        <div className="h-16 bg-orange-50/70 border border-orange-100 rounded-lg animate-pulse" />
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div key={i} className="border border-gray-200 rounded-lg p-4 bg-white animate-pulse space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="h-4 bg-gray-200 rounded w-3/5" />
+              <div className="h-7 bg-gray-200 rounded w-16" />
+            </div>
+            <div className="h-3 bg-gray-100 rounded w-24" />
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   if (!data || (data.paused_job_count === 0 && data.blocked_questions.length === 0) || data.blocked_questions.length === 0) {
     return (

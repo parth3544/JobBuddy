@@ -406,25 +406,32 @@ export function clearApiPreloadCache() {
 export function preloadAppData() {
   if (typeof window === "undefined" || !localStorage.getItem("auth_token")) return;
   const targets = [
-    "/jobs/config",
-    "/jobs/search-status",
     "/jobs/queue/page?status=queued&match_config_location=true&level=__config__&order=best&offset=0&limit=30",
+    "/jobs/config",
     "/jobs/blocked-fields",
+    "/jobs/search-status",
     "/jobs/queue/stats",
     "/profile/",
-    "/settings/llm",
     "/history?limit=50&offset=0&slim=true",
+    "/settings/llm",
   ];
-  void Promise.allSettled(
-    targets.map(async (path) => {
-      const data = await fetch(`${BASE}${path}`, {
-        headers: { "Content-Type": "application/json", ...authHeader() },
-      }).then((r) => (r.ok ? r.json() : null));
-      if (data !== null) {
-        _preloadCache.set(path, { data, expiresAt: Date.now() + _PRELOAD_TTL_MS });
-      }
-    })
-  );
+  void (async () => {
+    for (const path of targets) {
+      if (!localStorage.getItem("auth_token")) break;
+      const existing = _preloadCache.get(path);
+      if (existing && existing.expiresAt > Date.now()) continue;
+      try {
+        const res = await fetch(`${BASE}${path}`, {
+          headers: { "Content-Type": "application/json", ...authHeader() },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          _preloadCache.set(path, { data, expiresAt: Date.now() + _PRELOAD_TTL_MS });
+        }
+      } catch { /* ignore background preload errors */ }
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  })();
 }
 
 const _inflightGets = new Map<string, Promise<unknown>>();

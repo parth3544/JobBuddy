@@ -146,7 +146,23 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
     }
   }
 
-  if (!loaded) return <p className="text-sm text-gray-400">Loading config...</p>;
+  if (!loaded) {
+    return (
+      <div className="space-y-6 animate-pulse" aria-busy="true" aria-label="Loading search settings">
+        <div className="h-14 bg-gray-100 rounded-lg border border-gray-200" />
+        <div className="bg-white rounded-lg border border-gray-200 p-6 space-y-4">
+          <div className="h-4 bg-gray-200 rounded w-40" />
+          <div className="h-10 bg-gray-100 rounded-lg w-full" />
+          <div className="h-10 bg-gray-100 rounded-lg w-2/3" />
+          <div className="flex gap-2">
+            <div className="h-7 bg-gray-100 rounded-full w-16" />
+            <div className="h-7 bg-gray-100 rounded-full w-16" />
+            <div className="h-7 bg-gray-100 rounded-full w-16" />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <form onSubmit={handleSave} className="space-y-8">
@@ -344,7 +360,7 @@ export function SearchConfigForm({ onSaved }: { onSaved: () => void }) {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {catalog.packages.map((pkg) => {
+              {(catalog.packages ?? []).map((pkg) => {
                 const active = form.career_page_packages == null || form.career_page_packages.includes(pkg.id);
                 return (
                   <button

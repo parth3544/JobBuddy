@@ -23,9 +23,13 @@ export default function JobsPage() {
   }, []);
 
   useEffect(() => {
-    api.jobs.getBlockedFields()
-      .then((res) => setPausedCount(res.paused_job_count ?? 0))
-      .catch(() => {});
+    const delay = tab === "jobs" ? 350 : 0;
+    const t = setTimeout(() => {
+      api.jobs.getBlockedFields()
+        .then((res) => setPausedCount(res.paused_job_count ?? 0))
+        .catch(() => {});
+    }, delay);
+    return () => clearTimeout(t);
   }, [tab]);
 
   function selectTab(id: TabId) {
