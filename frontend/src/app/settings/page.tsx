@@ -1,9 +1,24 @@
 "use client";
-import { useState, useEffect } from "react";
+import { Suspense, lazy, useState, useEffect } from "react";
 import { api } from "@/lib/api";
 import { Button, SectionCard, FormField, AlertMessage } from "@/components/ui";
-import { SearchConfigForm } from "@/components/jobs/SearchConfigForm";
-import { LLMSettingsPanel } from "@/components/settings/LLMSettingsPanel";
+
+const SearchConfigForm = lazy(() =>
+  import("@/components/jobs/SearchConfigForm").then((m) => ({ default: m.SearchConfigForm }))
+);
+const LLMSettingsPanel = lazy(() =>
+  import("@/components/settings/LLMSettingsPanel").then((m) => ({ default: m.LLMSettingsPanel }))
+);
+
+function SettingsTabSkeleton() {
+  return (
+    <div className="space-y-4 animate-pulse" aria-busy="true" aria-label="Loading settings panel">
+      <div className="h-5 bg-gray-200 rounded w-40" />
+      <div className="h-10 bg-gray-100 rounded-lg w-full" />
+      <div className="h-10 bg-gray-100 rounded-lg w-2/3" />
+    </div>
+  );
+}
 
 // ─── Shared saved-key row ─────────────────────────────────────────────────────
 
@@ -575,17 +590,19 @@ export default function SettingsPage() {
 
       {tab === "sources" && (
         <div className="bento-card rounded-panel p-4 sm:p-6">
-          <SearchConfigForm onSaved={() => {}} />
+          <Suspense fallback={<SettingsTabSkeleton />}>
+            <SearchConfigForm onSaved={() => {}} />
+          </Suspense>
         </div>
       )}
 
       {tab === "keys" && (
-        <>
+        <Suspense fallback={<SettingsTabSkeleton />}>
           <LLMSettingsPanel />
           <GmailSection />
           <SerpApiSection />
           <TelegramSection />
-        </>
+        </Suspense>
       )}
 
       {tab === "cookies" && (

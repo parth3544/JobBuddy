@@ -1,9 +1,28 @@
 "use client";
-import { useState, useEffect } from "react";
+import { Suspense, lazy, useState, useEffect } from "react";
 import Link from "next/link";
-import { AvailableJobsPanel } from "@/components/jobs/AvailableJobsPanel";
-import { NeedsAnswerPanel } from "@/components/jobs/NeedsAnswerPanel";
 import { api } from "@/lib/api";
+
+const AvailableJobsPanel = lazy(() =>
+  import("@/components/jobs/AvailableJobsPanel").then((m) => ({ default: m.AvailableJobsPanel }))
+);
+const NeedsAnswerPanel = lazy(() =>
+  import("@/components/jobs/NeedsAnswerPanel").then((m) => ({ default: m.NeedsAnswerPanel }))
+);
+
+function JobsTabSkeleton() {
+  return (
+    <div className="divide-y divide-gray-100" aria-busy="true" aria-label="Loading panel">
+      {Array.from({ length: 4 }).map((_, i) => (
+        <div key={i} className="py-4 px-1 animate-pulse space-y-2.5">
+          <div className="h-4 bg-gray-200 rounded w-2/5" />
+          <div className="h-3 bg-gray-100 rounded w-1/3" />
+          <div className="h-3 bg-gray-100 rounded w-4/5" />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const TABS = [
   { id: "jobs" as const, label: "Found jobs" },
@@ -81,8 +100,10 @@ export default function JobsPage() {
       </div>
 
       <div className="panel p-3 sm:p-6">
-        {tab === "jobs" && <AvailableJobsPanel />}
-        {tab === "needs-answer" && <NeedsAnswerPanel />}
+        <Suspense fallback={<JobsTabSkeleton />}>
+          {tab === "jobs" && <AvailableJobsPanel />}
+          {tab === "needs-answer" && <NeedsAnswerPanel />}
+        </Suspense>
       </div>
     </div>
   );
