@@ -45,7 +45,15 @@ async def get_history(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.services.cache import user_cache_get, user_cache_set
     limit = max(1, min(limit, 500))
+    uid = str(current_user.id)
+    subkey = f"{limit}:{offset}:{slim}"
+    if slim:
+        cached = await user_cache_get(uid, "history", subkey)
+        if cached is not None:
+            return cached
+
     q = (
         select(Application)
         .where(Application.user_id == current_user.id)
@@ -57,7 +65,9 @@ async def get_history(
         q = q.options(defer(Application.ai_answers))
     apps = (await db.execute(q)).scalars().all()
     if slim:
-        return [_slim(a) for a in apps]
+        out = [_slim(a) for a in apps]
+        await user_cache_set(uid, "history", out, ttl_sec=60, subkey=subkey)
+        return out
     return apps
 
 

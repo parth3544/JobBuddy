@@ -19,6 +19,7 @@ const AUTOPILOT_HOLD_PREFIX = "Autopilot held: ";
 const PAGE_SIZE = 30;
 const EMPTY_FACETS: QueuePage["facets"] = { sources: [], locations: [], levels: [], unscored: 0 };
 const QUEUE_CACHE_TTL_MS = 5 * 60_000;
+const QUEUE_STORAGE_KEY = "jb_queue_cache_v1";
 
 interface CachedQueueEntry {
   items: QueuedJobItem[];
@@ -29,8 +30,40 @@ interface CachedQueueEntry {
 
 const _queueCache = new Map<string, CachedQueueEntry>();
 
+function _hydrateStorageCache() {
+  if (typeof window === "undefined" || _queueCache.size > 0) return;
+  try {
+    const raw = window.localStorage.getItem(QUEUE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, CachedQueueEntry>;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && Array.isArray(v.items) && now - v.cachedAt < QUEUE_CACHE_TTL_MS) {
+        _queueCache.set(k, v);
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+function _persistStorageCache() {
+  if (typeof window === "undefined") return;
+  try {
+    const obj: Record<string, CachedQueueEntry> = {};
+    // Persist up to 4 most recent filter views to stay well under localStorage quota
+    for (const [k, v] of Array.from(_queueCache.entries()).slice(-4)) {
+      obj[k] = v;
+    }
+    window.localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(obj));
+  } catch { /* ignore quota errors */ }
+}
+
 export function clearJobsPanelCache() {
   _queueCache.clear();
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(QUEUE_STORAGE_KEY);
+    } catch { /* ignore */ }
+  }
 }
 
 /** "today", "1 day ago", "3 weeks ago" for a posted date. */
@@ -199,6 +232,7 @@ export function AvailableJobsPanel() {
   /** First page for the current filters: hydrates from cache + syncs statuses only when fresh. */
   const load = useCallback((forceRefresh = false) => {
     const seq = ++requestSeq.current;
+    _hydrateStorageCache();
     const cached = !forceRefresh ? _queueCache.get(filterKey) : undefined;
     if (cached && Date.now() - cached.cachedAt < QUEUE_CACHE_TTL_MS) {
       setJobs(cached.items);
@@ -222,6 +256,7 @@ export function AvailableJobsPanel() {
           facets: res.facets,
           cachedAt: Date.now(),
         });
+        _persistStorageCache();
       })
       .catch(() => {})
       .finally(() => { if (seq === requestSeq.current) setLoading(false); });
@@ -245,6 +280,7 @@ export function AvailableJobsPanel() {
             facets: cur?.facets ?? res.facets,
             cachedAt: Date.now(),
           });
+          _persistStorageCache();
           return merged;
         });
         setTotal(res.total);
@@ -289,6 +325,7 @@ export function AvailableJobsPanel() {
           cachedAt: Date.now(),
         });
       }
+      _persistStorageCache();
       return next;
     });
   }

@@ -392,10 +392,15 @@ async function parseErrorMessage(res: Response): Promise<string> {
 }
 
 const _preloadCache = new Map<string, { data: unknown; expiresAt: number }>();
-const _PRELOAD_TTL_MS = 60_000;
+const _PRELOAD_TTL_MS = 120_000;
 
 export function clearApiPreloadCache() {
   _preloadCache.clear();
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem("jb_queue_cache_v1");
+    } catch { /* ignore */ }
+  }
 }
 
 export function preloadAppData() {

@@ -228,13 +228,21 @@ async def get_search_config(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.services.cache import user_cache_get, user_cache_set
+    uid = str(current_user.id)
+    cached = await user_cache_get(uid, "config")
+    if cached is not None:
+        return cached
+
     result = await db.execute(
         select(JobSearchConfig).where(JobSearchConfig.user_id == current_user.id)
     )
     cfg = result.scalar_one_or_none()
     if not cfg:
         raise HTTPException(status_code=404, detail="No search config yet. Save one first.")
-    return _config_to_response(cfg)
+    resp = _config_to_response(cfg)
+    await user_cache_set(uid, "config", resp.model_dump(), ttl_sec=120)
+    return resp
 
 
 @router.put("/config", response_model=JobSearchConfigResponse)
@@ -333,6 +341,8 @@ async def save_search_config(
 
     await db.commit()
     await db.refresh(cfg)
+    from app.services.cache import invalidate_user_cache
+    await invalidate_user_cache(str(current_user.id))
 
     if search_changed and cfg.keywords:
         try:
@@ -558,6 +568,12 @@ async def list_queue(
     sees jobs that have passed full config matching. Pass include_pending=true to see them.
     slim=true leaves out the full description (the dashboard uses /queue/page instead).
     """
+    from app.services.cache import user_cache_get, user_cache_set
+    uid = str(current_user.id)
+    cached = await user_cache_get(uid, "queue_stats")
+    if cached is not None:
+        return cached
+
     await _recover_stale_applying(db, current_user.id)
     jobs, _ = await _load_queue_rows(
         db, current_user, status, include_pending, match_config_location, limit=limit,
@@ -676,8 +692,15 @@ async def queue_page(
     level: "__config__" (levels from the search config) | "" (all) | a level name
     status: a job status, or "" for every status except pending_enrichment
     """
+    from app.services.cache import user_cache_get, user_cache_set
     limit = max(1, min(limit, 100))
     offset = max(0, offset)
+    uid = str(current_user.id)
+    cache_sub = f"{status}:{match_config_location}:{q}:{source}:{location}:{verdict}:{level}:{order}:{offset}:{limit}"
+    cached = await user_cache_get(uid, "queue_page", cache_sub)
+    if cached is not None:
+        return cached
+
     status_arg = status or None
     jobs, cfg = await _load_queue_rows(
         db, current_user, status_arg, False, match_config_location and status == "queued"
@@ -741,7 +764,9 @@ async def queue_page(
         r.level = levels_by_id[j.id]
         r.priority_score = j.priority_score
         items.append(r)
-    return QueuePageResponse(items=items, total=len(filtered), offset=offset, limit=limit, facets=facets)
+    resp = QueuePageResponse(items=items, total=len(filtered), offset=offset, limit=limit, facets=facets)
+    await user_cache_set(uid, "queue_page", resp.model_dump(), ttl_sec=90, subkey=cache_sub)
+    return resp
 
 
 class QueueStatusSyncRequest(BaseModel):
@@ -882,6 +907,12 @@ async def queue_stats(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.services.cache import user_cache_get, user_cache_set
+    uid = str(current_user.id)
+    cached = await user_cache_get(uid, "queue_stats")
+    if cached is not None:
+        return cached
+
     await _recover_stale_applying(db, current_user.id)
     # GROUP BY in SQL: the old version loaded every row (with descriptions) to count them.
     rows = (
@@ -900,7 +931,9 @@ async def queue_stats(
         total += n
         if st in counts:
             counts[st] = n
-    return QueueStats(total=total, **counts)
+    resp = QueueStats(total=total, **counts)
+    await user_cache_set(uid, "queue_stats", resp.model_dump(), ttl_sec=45)
+    return resp
 
 
 @router.get("/queue/{job_id}", response_model=QueuedJobResponse)
@@ -926,6 +959,12 @@ async def get_blocked_fields(
     Returns all unique field questions blocking paused jobs.
     Displayed in the dashboard so the user can add Q&A pairs to unblock them.
     """
+    from app.services.cache import user_cache_get, user_cache_set
+    uid = str(current_user.id)
+    cached = await user_cache_get(uid, "blocked_fields")
+    if cached is not None:
+        return cached
+
     result = await db.execute(
         select(QueuedJob).where(
             QueuedJob.user_id == current_user.id,
@@ -1028,7 +1067,9 @@ async def get_blocked_fields(
                 if sugg and not by_q[matched_key]["suggested_answer"]:
                     by_q[matched_key]["suggested_answer"] = sugg
 
-    return {"blocked_questions": list(by_q.values()), "paused_job_count": len(paused)}
+    payload = {"blocked_questions": list(by_q.values()), "paused_job_count": len(paused)}
+    await user_cache_set(uid, "blocked_fields", payload, ttl_sec=60)
+    return payload
 
 
 class ResolveBlockedFieldBody(BaseModel):
@@ -1050,6 +1091,12 @@ async def resolve_blocked_field(
     target = body.question.strip()
     if not target:
         return {"resolved_jobs": 0, "unblocked_jobs": 0, "unblocked_job_ids": []}
+
+    from app.services.cache import user_cache_get, user_cache_set
+    uid = str(current_user.id)
+    cached = await user_cache_get(uid, "blocked_fields")
+    if cached is not None:
+        return cached
 
     result = await db.execute(
         select(QueuedJob).where(
@@ -1085,6 +1132,8 @@ async def resolve_blocked_field(
 
     if resolved_jobs:
         await db.commit()
+        from app.services.cache import invalidate_user_cache
+        await invalidate_user_cache(str(current_user.id))
     return {
         "resolved_jobs": resolved_jobs,
         "unblocked_jobs": unblocked_jobs,
@@ -1242,6 +1291,8 @@ async def trigger_cloud_auto_apply(
 
     mark_claimed(job)
     await db.commit()
+    from app.services.cache import invalidate_user_cache
+    await invalidate_user_cache(str(current_user.id))
     task = _send("cloud_auto_apply_task", str(job.id), str(current_user.id))
     return {"status": "applying", "id": job_id, "task_id": task.id}
 
@@ -1283,6 +1334,8 @@ async def trigger_cloud_auto_apply_bulk(
         dispatched.append(str(job.id))
     deferred = [str(j.id) for j in jobs[remaining:]]
     await db.commit()
+    from app.services.cache import invalidate_user_cache
+    await invalidate_user_cache(str(current_user.id))
 
     for jid in dispatched:
         _send("cloud_auto_apply_task", jid, str(current_user.id))

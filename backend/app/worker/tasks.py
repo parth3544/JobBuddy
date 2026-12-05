@@ -1946,10 +1946,12 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
             # The slot reserved at the start was not used — give it back.
             db.execute(release_slot_stmt(job.user_id))
 
-        # Save the job outcome FIRST, in its own commit. If anything below
-        # fails, the job must not stay "applying": the stale-claim sweeper
-        # would requeue it and the form would be submitted a second time.
         db.commit()
+        try:
+            from app.services.cache import invalidate_user_cache_sync
+            invalidate_user_cache_sync(str(job.user_id))
+        except Exception:
+            pass
 
         if submitted:
             app_status = "submitted" if outcome == "done" else "review"
