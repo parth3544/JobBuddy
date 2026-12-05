@@ -84,7 +84,7 @@ _PROFILE_MATCHERS: list[tuple[list[str], str]] = [
     (["first name"],                                         "_first_name"),
     (["last name", "surname", "family name"],                "_last_name"),
     (["phone", "mobile", "telephone", "contact number"],     "phone"),
-    (["location", "current location", "city", "address", "street address", "mailing address", "where are you based", "where do you live"],
+    (["location", "current location", "city", "current city", "address", "street address", "mailing address", "where are you based", "where do you live", "country of residence", "country", "reside"],
                                                              "location"),
     (["linkedin"],                                           "linkedin_url"),
     (["github", "github profile"],                           "github_url"),
@@ -443,6 +443,32 @@ async def answer_form_fields(
         # Tier 2 & 3: QA pairs
         if answer is None:
             answer = _try_qa(f["label"], qa_pairs)
+
+        # Tier 3b: Semantic RAG embedding lookup over stored Q&A chunks
+        if answer is None and api_keys:
+            try:
+                from app.rag.retriever import retrieve as _rag_retrieve
+                embed_provider = getattr(llm_settings, "provider", "") or "gemini"
+                if embed_provider not in ("gemini", "openai"):
+                    embed_provider = "gemini"
+                hits = _rag_retrieve(user_id, f["label"], embed_provider, api_keys[0], top_k=3)
+                for h in hits:
+                    src = str(h.get("source") or "")
+                    dist = float(h.get("distance", 1.0))
+                    txt = str(h.get("text") or "")
+                    if src.startswith("qa_") and dist <= 0.25 and "A:" in txt:
+                        ans_part = txt.split("A:", 1)[1].strip()
+                        if ans_part:
+                            answer = FieldAnswer(
+                                label=f["label"],
+                                value=ans_part,
+                                confidence=round(max(0.75, 0.95 - dist), 2),
+                                reasoning=f"Semantic Q&A embedding match (distance={dist:.2f})",
+                                source="qa_rag",
+                            )
+                            break
+            except Exception:
+                pass
 
         # Tier 4: LLM with automatic key rotation on 429/quota
         if answer is None:

@@ -819,7 +819,7 @@ export const api = {
     scanPosts: () => request<{ task_id: string; message: string; sources: string[]; warning?: string; serpapi_configured: boolean }>("/jobs/scan-posts", { method: "POST" }),
     getBlockedFields: () => request<BlockedFieldsResponse>("/jobs/blocked-fields"),
     resolveBlockedField: (question: string) =>
-      request<{ resolved_jobs: number; unblocked_jobs: number }>("/jobs/blocked-fields/resolve", {
+      request<{ resolved_jobs: number; unblocked_jobs: number; unblocked_job_ids?: string[] }>("/jobs/blocked-fields/resolve", {
         method: "POST",
         body: JSON.stringify({ question }),
       }),

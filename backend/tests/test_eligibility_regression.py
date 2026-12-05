@@ -101,3 +101,13 @@ def test_multiple_configured_locations_match_any_target():
     assert location_matches_config("Bengaluru, Karnataka", "Gurugram; Bengaluru", allow_network=False)[0]
     assert location_matches_config("Gurugram, India", "Gurugram; Bengaluru", allow_network=False)[0]
     assert not location_matches_config("Austin, Texas", "Gurugram; Bengaluru", allow_network=False)[0]
+
+
+def test_semantic_question_dedup_location_and_relocation():
+    from app.services.qa_dedup import canonical_intent, questions_equivalent
+
+    assert canonical_intent("Where do you live?") == "location"
+    assert canonical_intent("Country of residence") == "location"
+    assert questions_equivalent("Where do you live?", "Country of residence")
+    assert questions_equivalent("Are you willing to relocate?", "Can you relocate?")
+    assert not questions_equivalent("Country of residence", "Expected CTC")

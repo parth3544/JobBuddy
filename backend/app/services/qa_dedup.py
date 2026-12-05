@@ -61,6 +61,22 @@ _CANONICAL_INTENTS: dict[str, str] = {
     "current salary": "current_salary",
     "current ctc": "current_salary",
     "current compensation": "current_salary",
+    # Location / Residence
+    "location": "location",
+    "current location": "location",
+    "where do you live": "location",
+    "live": "location",
+    "where are you based": "location",
+    "based": "location",
+    "reside": "location",
+    "residence": "location",
+    "country": "location",
+    "country of residence": "location",
+    "country residence": "location",
+    "city": "location",
+    "current city": "location",
+    "address": "location",
+    "current address": "location",
     # Work auth & relocation
     "work authorization": "work_authorization",
     "authorized to work": "work_authorization",
@@ -69,8 +85,15 @@ _CANONICAL_INTENTS: dict[str, str] = {
     "require sponsorship": "visa_sponsorship",
     "require visa sponsorship": "visa_sponsorship",
     "willing to relocate": "relocation",
+    "willing relocate": "relocation",
+    "willingness relocate": "relocation",
+    "can relocate": "relocation",
+    "able relocate": "relocation",
+    "open relocate": "relocation",
     "open to relocation": "relocation",
+    "open relocation": "relocation",
     "relocate": "relocation",
+    "relocation": "relocation",
     # Experience
     "years of experience": "years_of_experience",
     "total experience": "years_of_experience",
@@ -109,6 +132,15 @@ def canonical_intent(text: str) -> str:
     # Also check content-word signature (stopwords stripped)
     sig = " ".join(w for w in norm.split() if w not in _STOPWORDS)
     return _CANONICAL_INTENTS.get(sig, norm)
+
+
+def questions_equivalent(a: str, b: str, threshold: float = 0.72) -> bool:
+    """Return True if two questions share canonical intent or high token similarity."""
+    ca = canonical_intent(a)
+    cb = canonical_intent(b)
+    if ca and ca == cb:
+        return True
+    return question_similarity(a, b) >= threshold
 
 
 def question_similarity(a: str, b: str) -> float:

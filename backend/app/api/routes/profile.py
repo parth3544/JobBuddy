@@ -62,6 +62,12 @@ def _embed_qa_bg(user_id: str, qa_id: str, question: str, answer: str, provider:
     embedder.store_chunks(user_id, chunks, f"qa_{qa_id}", provider, api_key)
 
 
+def _embed_profile_bg(user_id: str, profile_facts: list[str], provider: str, api_key: str):
+    embedder.delete_source(user_id, "profile")
+    if profile_facts:
+        embedder.store_chunks(user_id, ["\n".join(profile_facts)], "profile", provider, api_key)
+
+
 # ─── Profile CRUD ─────────────────────────────────────────────────────────────
 
 class ProfileUpdate(BaseModel):
@@ -84,6 +90,7 @@ async def get_profile(
 @router.patch("/")
 async def update_profile(
     body: ProfileUpdate,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -91,6 +98,21 @@ async def update_profile(
     for f, v in body.model_dump(exclude_none=True).items():
         setattr(profile, f, v)
     await db.commit()
+
+    llm = await _get_llm_settings(current_user.id, db)
+    creds = _resolve_embedding_creds(llm)
+    if creds:
+        facts = [
+            f"Full Name: {profile.full_name}" if profile.full_name else "",
+            f"Email: {current_user.email}" if current_user.email else "",
+            f"Phone: {profile.phone}" if profile.phone else "",
+            f"Location / City / Country of Residence: {profile.location}" if profile.location else "",
+            f"LinkedIn: {profile.linkedin_url}" if profile.linkedin_url else "",
+            f"GitHub: {profile.github_url}" if profile.github_url else "",
+        ]
+        facts = [x for x in facts if x]
+        if facts:
+            background_tasks.add_task(_embed_profile_bg, str(current_user.id), facts, creds[0], creds[1])
     return profile
 
 
@@ -512,13 +534,13 @@ async def add_qa_pair(
         await db.refresh(duplicate)
 
         llm = await _get_llm_settings(current_user.id, db)
-        if llm and llm.provider in {"gemini", "openai"} and llm.encrypted_api_key:
-            api_key = decrypt(llm.encrypted_api_key)
+        creds = _resolve_embedding_creds(llm)
+        if creds:
             background_tasks.add_task(
                 _embed_qa_bg,
                 str(current_user.id), str(duplicate.id),
                 duplicate.question, duplicate.answer,
-                llm.provider, api_key,
+                creds[0], creds[1],
             )
         # Return 200 with a hint header so the frontend knows it was merged
         from fastapi.responses import JSONResponse
@@ -545,13 +567,13 @@ async def add_qa_pair(
     await db.refresh(qa)
 
     llm = await _get_llm_settings(current_user.id, db)
-    if llm and llm.provider in {"gemini", "openai"} and llm.encrypted_api_key:
-        api_key = decrypt(llm.encrypted_api_key)
+    creds = _resolve_embedding_creds(llm)
+    if creds:
         background_tasks.add_task(
             _embed_qa_bg,
             str(current_user.id), str(qa.id),
             body.question, body.answer,
-            llm.provider, api_key,
+            creds[0], creds[1],
         )
     return qa
 

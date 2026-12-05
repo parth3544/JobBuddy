@@ -935,10 +935,18 @@ async def get_blocked_fields(
     )
     paused = result.scalars().all()
 
-    from app.models.profile import UserProfile
+    from app.models.profile import QAPair, UserProfile
+    from app.agent.orchestrator import _try_profile, _try_qa
+    from app.services.qa_dedup import canonical_intent, questions_equivalent
+
     prof = (
         await db.execute(select(UserProfile).where(UserProfile.user_id == current_user.id))
     ).scalar_one_or_none()
+    qa_pairs = (
+        (await db.execute(select(QAPair).where(QAPair.profile_id == prof.id))).scalars().all()
+        if prof
+        else []
+    )
 
     def _infer_hints(q_text: str, ftype: str, opts: list[str], suggested: str) -> tuple[str, list[str], str]:
         ql = q_text.lower()
@@ -972,6 +980,7 @@ async def get_blocked_fields(
     })
     by_q: dict[str, dict] = {}
     for job in paused:
+        seen_intents_in_job: set[str] = set()
         for raw_field in (job.blocked_fields or []):
             if isinstance(raw_field, dict):
                 q_text = str(raw_field.get("question") or raw_field.get("label") or "").strip()
@@ -986,9 +995,22 @@ async def get_blocked_fields(
             if not q_text or q_text.lower() in _NON_QUESTION_ERRORS:
                 continue
 
+            # Skip questions already answered by the user's Profile or saved Q&A
+            prof_ans = _try_profile(q_text, prof, current_user.email)
+            if prof_ans and prof_ans.confidence >= 0.75:
+                continue
+            qa_ans = _try_qa(q_text, qa_pairs)
+            if qa_ans and qa_ans.confidence >= 0.75:
+                continue
+
             ftype, opts, sugg = _infer_hints(q_text, ftype, opts, sugg)
-            if q_text not in by_q:
-                by_q[q_text] = {
+            group_key = canonical_intent(q_text) or q_text.lower()
+            matched_key = next(
+                (k for k, existing in by_q.items() if k == group_key or questions_equivalent(existing["question"], q_text)),
+                None,
+            )
+            if matched_key is None:
+                by_q[group_key] = {
                     "question": q_text,
                     "job_count": 1,
                     "field_type": ftype,
@@ -996,12 +1018,15 @@ async def get_blocked_fields(
                     "required": is_req,
                     "suggested_answer": sugg,
                 }
+                seen_intents_in_job.add(group_key)
             else:
-                by_q[q_text]["job_count"] += 1
-                if opts and not by_q[q_text]["options"]:
-                    by_q[q_text]["options"] = opts
-                if sugg and not by_q[q_text]["suggested_answer"]:
-                    by_q[q_text]["suggested_answer"] = sugg
+                if matched_key not in seen_intents_in_job:
+                    by_q[matched_key]["job_count"] += 1
+                    seen_intents_in_job.add(matched_key)
+                if opts and not by_q[matched_key]["options"]:
+                    by_q[matched_key]["options"] = opts
+                if sugg and not by_q[matched_key]["suggested_answer"]:
+                    by_q[matched_key]["suggested_answer"] = sugg
 
     return {"blocked_questions": list(by_q.values()), "paused_job_count": len(paused)}
 
@@ -1020,9 +1045,11 @@ async def resolve_blocked_field(
     Remove an answered question from paused jobs' blocked_fields.
     Jobs whose blocked_fields become empty are moved back to 'queued'.
     """
-    target = body.question.strip().lower()
+    from app.services.qa_dedup import questions_equivalent
+
+    target = body.question.strip()
     if not target:
-        return {"resolved_jobs": 0, "unblocked_jobs": 0}
+        return {"resolved_jobs": 0, "unblocked_jobs": 0, "unblocked_job_ids": []}
 
     result = await db.execute(
         select(QueuedJob).where(
@@ -1034,11 +1061,15 @@ async def resolve_blocked_field(
     paused = result.scalars().all()
     resolved_jobs = 0
     unblocked_jobs = 0
+    unblocked_job_ids: list[str] = []
     for job in paused:
         fields = list(job.blocked_fields or [])
         remaining = [
             f for f in fields
-            if (f.get("question") if isinstance(f, dict) else str(f or "")).strip().lower() != target
+            if not questions_equivalent(
+                str((f.get("question") or f.get("label")) if isinstance(f, dict) else (f or "")).strip(),
+                target,
+            )
         ]
         if len(remaining) == len(fields):
             continue
@@ -1050,10 +1081,15 @@ async def resolve_blocked_field(
             job.status = "queued"
             job.error_message = None
             unblocked_jobs += 1
+            unblocked_job_ids.append(str(job.id))
 
     if resolved_jobs:
         await db.commit()
-    return {"resolved_jobs": resolved_jobs, "unblocked_jobs": unblocked_jobs}
+    return {
+        "resolved_jobs": resolved_jobs,
+        "unblocked_jobs": unblocked_jobs,
+        "unblocked_job_ids": unblocked_job_ids,
+    }
 
 
 @router.post("/queue/{job_id}/applying")

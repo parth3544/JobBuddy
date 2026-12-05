@@ -17,6 +17,7 @@ export function NeedsAnswerPanel() {
   const [answerInput, setAnswerInput] = useState("");
   const [saving, setSaving]       = useState(false);
   const [retrying, setRetrying]   = useState(false);
+  const [unblockedIds, setUnblockedIds] = useState<string[]>([]);
   const [msg, setMsg]             = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   useEffect(() => {
@@ -32,6 +33,9 @@ export function NeedsAnswerPanel() {
     try {
       await api.profile.addQA(question, answerInput.trim(), "user");
       const res = await api.jobs.resolveBlockedField(question);
+      if (res.unblocked_job_ids?.length) {
+        setUnblockedIds((prev) => Array.from(new Set([...prev, ...(res.unblocked_job_ids ?? [])])));
+      }
       setData((prev) =>
         prev
           ? {
@@ -61,17 +65,36 @@ export function NeedsAnswerPanel() {
     }
   }
 
+  async function handleRetryUnblocked() {
+    if (!unblockedIds.length) return;
+    setRetrying(true);
+    setMsg(null);
+    try {
+      const res = await api.jobs.autoApplyBulk(unblockedIds);
+      setUnblockedIds([]);
+      setMsg({ type: "ok", text: `Auto-apply started for ${res.dispatched} unblocked job(s)!` });
+      const fresh = await api.jobs.getBlockedFields();
+      setData(fresh);
+    } catch (err) {
+      setMsg({ type: "err", text: err instanceof Error ? err.message : "Retry failed." });
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   async function handleRetryPaused() {
     setRetrying(true);
     setMsg(null);
     try {
       const paused = await api.jobs.getQueue("paused", 50);
-      if (!paused.length) {
-        setMsg({ type: "ok", text: "No paused jobs to retry." });
+      const ids = Array.from(new Set([...unblockedIds, ...paused.map((j) => j.id)]));
+      if (!ids.length) {
+        setMsg({ type: "ok", text: "No paused or unblocked jobs to retry." });
         return;
       }
-      const res = await api.jobs.autoApplyBulk(paused.map((j) => j.id));
-      setMsg({ type: "ok", text: `Re-queued ${res.dispatched} paused job(s) in Autopilot.` });
+      const res = await api.jobs.autoApplyBulk(ids);
+      setUnblockedIds([]);
+      setMsg({ type: "ok", text: `Re-queued ${res.dispatched} job(s) in Autopilot.` });
       const fresh = await api.jobs.getBlockedFields();
       setData(fresh);
     } catch (err) {
@@ -85,8 +108,27 @@ export function NeedsAnswerPanel() {
 
   if (!data || data.paused_job_count === 0) {
     return (
-      <div className="text-center py-10 text-gray-400">
-        <p className="text-sm">No paused jobs — all fields are answerable.</p>
+      <div className="space-y-4">
+        <AlertMessage msg={msg} />
+        {unblockedIds.length > 0 ? (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-medium text-emerald-900">
+                All questions answered — {unblockedIds.length} job(s) unblocked and ready!
+              </p>
+              <p className="text-xs text-emerald-700 mt-1">
+                Your answers were saved to your Q&amp;A profile and embeddings. Click Retry Auto-Apply to submit now.
+              </p>
+            </div>
+            <Button size="sm" onClick={handleRetryUnblocked} loading={retrying} loadingText="Starting Auto-Apply…">
+              Retry Auto-Apply ({unblockedIds.length})
+            </Button>
+          </div>
+        ) : (
+          <div className="text-center py-10 text-gray-400">
+            <p className="text-sm">No paused jobs — all fields are answerable.</p>
+          </div>
+        )}
       </div>
     );
   }
