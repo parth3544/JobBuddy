@@ -15,7 +15,7 @@ export function NeedsAnswerPanel() {
   const [loading, setLoading]     = useState(true);
   const [addingFor, setAddingFor] = useState<string | null>(null);
   const [answerInput, setAnswerInput] = useState("");
-  const [saving, setSaving]       = useState(false);
+  const [pendingSaves, setPendingSaves] = useState(0);
   const [retrying, setRetrying]   = useState(false);
   const [unblockedIds, setUnblockedIds] = useState<string[]>([]);
   const [msg, setMsg]             = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -27,42 +27,64 @@ export function NeedsAnswerPanel() {
       .finally(() => setLoading(false));
   }, []);
 
-  async function handleAddAnswer(question: string) {
-    if (!answerInput.trim()) return;
-    setSaving(true);
-    try {
-      await api.profile.addQA(question, answerInput.trim(), "user");
-      const res = await api.jobs.resolveBlockedField(question);
-      if (res.unblocked_job_ids?.length) {
-        setUnblockedIds((prev) => Array.from(new Set([...prev, ...(res.unblocked_job_ids ?? [])])));
+  function handleAddAnswer(question: string) {
+    const val = answerInput.trim();
+    if (!val) return;
+
+    const removedItem = data?.blocked_questions.find(
+      (q) => q.question.trim().toLowerCase() === question.trim().toLowerCase()
+    );
+
+    // Optimistic UI update: clear editor & remove question immediately so user can answer the next one without waiting
+    setAddingFor(null);
+    setAnswerInput("");
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            blocked_questions: prev.blocked_questions.filter(
+              (q) => q.question.trim().toLowerCase() !== question.trim().toLowerCase()
+            ),
+          }
+        : prev
+    );
+    setPendingSaves((n) => n + 1);
+
+    void (async () => {
+      try {
+        await api.profile.addQA(question, val, "user");
+        const res = await api.jobs.resolveBlockedField(question);
+        if (res.unblocked_job_ids?.length) {
+          setUnblockedIds((prev) => Array.from(new Set([...prev, ...(res.unblocked_job_ids ?? [])])));
+        }
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                paused_job_count: Math.max(0, prev.paused_job_count - (res.unblocked_jobs ?? 0)),
+              }
+            : prev
+        );
+        setMsg({
+          type: "ok",
+          text:
+            res.unblocked_jobs > 0
+              ? `Saved answer and unblocked ${res.unblocked_jobs} job(s).`
+              : `Saved answer for "${question.slice(0, 40)}".`,
+        });
+      } catch (err) {
+        if (removedItem) {
+          setData((prev) =>
+            prev
+              ? { ...prev, blocked_questions: [removedItem, ...prev.blocked_questions] }
+              : prev
+          );
+        }
+        setMsg({ type: "err", text: err instanceof Error ? err.message : "Save failed." });
+      } finally {
+        setPendingSaves((n) => Math.max(0, n - 1));
       }
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              blocked_questions: prev.blocked_questions.filter(
-                (q) => q.question.trim().toLowerCase() !== question.trim().toLowerCase()
-              ),
-              paused_job_count: Math.max(0, prev.paused_job_count - (res.unblocked_jobs ?? 0)),
-            }
-          : prev
-      );
-      setMsg({
-        type: "ok",
-        text:
-          res.unblocked_jobs > 0
-            ? `Saved answer and unblocked ${res.unblocked_jobs} job(s).`
-            : `Saved answer for "${question.slice(0, 40)}".`,
-      });
-      setAddingFor(null);
-      setAnswerInput("");
-      const fresh = await api.jobs.getBlockedFields();
-      setData(fresh);
-    } catch (err) {
-      setMsg({ type: "err", text: err instanceof Error ? err.message : "Save failed." });
-    } finally {
-      setSaving(false);
-    }
+    })();
   }
 
   async function handleRetryUnblocked() {
@@ -106,11 +128,15 @@ export function NeedsAnswerPanel() {
 
   if (loading) return <p className="text-sm text-gray-400">Loading…</p>;
 
-  if (!data || data.paused_job_count === 0) {
+  if (!data || (data.paused_job_count === 0 && data.blocked_questions.length === 0) || data.blocked_questions.length === 0) {
     return (
       <div className="space-y-4">
         <AlertMessage msg={msg} />
-        {unblockedIds.length > 0 ? (
+        {pendingSaves > 0 ? (
+          <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 text-sm text-blue-800">
+            Saving {pendingSaves} answer(s) in background…
+          </div>
+        ) : unblockedIds.length > 0 ? (
           <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-sm font-medium text-emerald-900">
@@ -232,7 +258,7 @@ export function NeedsAnswerPanel() {
                     autoFocus
                     className="flex-1 min-w-0 border border-gray-300 rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
-                  <Button size="sm" onClick={() => handleAddAnswer(question)} loading={saving} loadingText="...">
+                  <Button size="sm" onClick={() => handleAddAnswer(question)}>
                     Save
                   </Button>
                   <button onClick={() => setAddingFor(null)} className="text-xs text-gray-400 hover:text-gray-600">Cancel</button>

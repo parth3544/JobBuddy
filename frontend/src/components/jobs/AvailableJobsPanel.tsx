@@ -741,7 +741,7 @@ export function AvailableJobsPanel() {
         </button>
         <button
           type="button"
-          onClick={load}
+          onClick={() => load(true)}
           title="Refresh jobs"
           aria-label="Refresh jobs"
           className="h-11 w-11 inline-flex items-center justify-center text-ink-2 hover:text-fern border border-line-2 bg-surface rounded-control"

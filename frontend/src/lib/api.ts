@@ -178,6 +178,7 @@ export interface QueuedJobItem {
   source: string | null;
   blocked_fields: string[] | null;
   error_message: string | null;
+  apply_step?: string | null;
   match_score: number | null;
   match_reason: string | null;
   match_verdict: string | null;
