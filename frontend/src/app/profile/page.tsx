@@ -581,38 +581,40 @@ function EmbeddingManagement() {
           />
         </div>
       ) : (
-        <table className="w-full text-sm mb-4">
-          <thead>
-            <tr className="text-left border-b border-gray-100">
-              <th className="pb-2 font-medium text-gray-600">Source</th>
-              <th className="pb-2 font-medium text-gray-600">Chunks</th>
-              <th className="pb-2 w-20"></th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-50">
-            {sourceEntries.map(([src, count]) => (
-              <tr key={src} className="group">
-                <td className="py-2.5 pr-4 text-gray-700 font-mono text-xs">{src}</td>
-                <td className="py-2.5 pr-4 text-gray-500">{count}</td>
-                <td className="py-2.5">
-                  {deleteTarget === src ? (
-                    <span className="flex items-center gap-2 text-xs">
-                      <span className="text-gray-500">Confirm?</span>
-                      <button onClick={() => handleDeleteSource(src)} disabled={deleting}
-                        className="text-red-600 hover:underline disabled:opacity-50">Yes</button>
-                      <button onClick={() => setDeleteTarget(null)} className="text-gray-400 hover:underline">No</button>
-                    </span>
-                  ) : (
-                    <button onClick={() => setDeleteTarget(src)}
-                      className="text-xs text-gray-300 hover:text-red-500 transition-colors opacity-0 group-hover:opacity-100">
-                      Delete
-                    </button>
-                  )}
-                </td>
+        <div className="overflow-x-auto mb-4">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left border-b border-gray-100">
+                <th className="pb-2 font-medium text-gray-600">Source</th>
+                <th className="pb-2 font-medium text-gray-600">Chunks</th>
+                <th className="pb-2 w-20"></th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-gray-50">
+              {sourceEntries.map(([src, count]) => (
+                <tr key={src} className="group">
+                  <td className="py-2.5 pr-4 text-gray-700 font-mono text-xs break-all">{src}</td>
+                  <td className="py-2.5 pr-4 text-gray-500">{count}</td>
+                  <td className="py-2.5">
+                    {deleteTarget === src ? (
+                      <span className="flex items-center gap-2 text-xs">
+                        <span className="text-gray-500">Confirm?</span>
+                        <button onClick={() => handleDeleteSource(src)} disabled={deleting}
+                          className="text-red-600 hover:underline disabled:opacity-50">Yes</button>
+                        <button onClick={() => setDeleteTarget(null)} className="text-gray-400 hover:underline">No</button>
+                      </span>
+                    ) : (
+                      <button onClick={() => setDeleteTarget(src)}
+                        className="text-xs text-gray-400 sm:text-gray-300 hover:text-red-500 transition-colors sm:opacity-0 sm:group-hover:opacity-100">
+                        Delete
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       <AlertMessage msg={msg} className="mb-3" />
@@ -824,42 +826,69 @@ function QASection() {
           title="Review AI-Saved Answers"
           description={`The AI auto-saved ${reviewPairs.length} answer${reviewPairs.length > 1 ? "s" : ""} while filling forms. Review and approve or delete each one.`}
         >
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left border-b border-amber-100">
-                <th className="pb-2 font-medium text-gray-600 w-2/5">Question</th>
-                <th className="pb-2 font-medium text-gray-600">AI Answer</th>
-                <th className="pb-2 w-36"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-amber-50">
-              {reviewPairs.map((p) => (
-                <tr key={p.id} className="bg-amber-50/50">
-                  <td className="py-2.5 pr-4 text-gray-700 align-top">{p.question}</td>
-                  <td className="py-2.5 pr-4 text-gray-600 align-top">{p.answer}</td>
-                  <td className="py-2.5 align-top" onClick={(e) => e.stopPropagation()}>
-                    <span className="flex items-center gap-2">
-                      <button
-                        onClick={() => handleApprove(p.id)}
-                        disabled={approvingId === p.id}
-                        className="text-xs text-green-700 border border-green-300 bg-green-50 hover:bg-green-100 rounded px-2 py-0.5 disabled:opacity-50"
-                      >
-                        {approvingId === p.id ? "…" : "Approve"}
-                      </button>
-                      {deleteConfirm === p.id ? (
-                        <>
-                          <button onClick={() => handleDelete(p.id)} className="text-xs text-red-600 hover:underline">Delete</button>
-                          <button onClick={() => setDeleteConfirm(null)} className="text-xs text-gray-400 hover:underline">Cancel</button>
-                        </>
-                      ) : (
-                        <button onClick={() => setDeleteConfirm(p.id)} className="text-xs text-gray-400 hover:text-red-500">Delete</button>
-                      )}
-                    </span>
-                  </td>
+          <div className="md:hidden space-y-2.5">
+            {reviewPairs.map((p) => (
+              <div key={p.id} className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 space-y-2 text-sm">
+                <p className="font-medium text-gray-800 break-words">{p.question}</p>
+                <p className="text-gray-600 break-words">{p.answer}</p>
+                <div className="flex items-center gap-3 pt-1">
+                  <button
+                    onClick={() => handleApprove(p.id)}
+                    disabled={approvingId === p.id}
+                    className="text-xs text-green-700 border border-green-300 bg-green-50 hover:bg-green-100 rounded px-2.5 py-1 disabled:opacity-50"
+                  >
+                    {approvingId === p.id ? "…" : "Approve"}
+                  </button>
+                  {deleteConfirm === p.id ? (
+                    <>
+                      <button onClick={() => handleDelete(p.id)} className="text-xs text-red-600 hover:underline">Delete</button>
+                      <button onClick={() => setDeleteConfirm(null)} className="text-xs text-gray-400 hover:underline">Cancel</button>
+                    </>
+                  ) : (
+                    <button onClick={() => setDeleteConfirm(p.id)} className="text-xs text-gray-500 hover:text-red-600">Delete</button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left border-b border-amber-100">
+                  <th className="pb-2 font-medium text-gray-600 w-2/5">Question</th>
+                  <th className="pb-2 font-medium text-gray-600">AI Answer</th>
+                  <th className="pb-2 w-36"></th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-amber-50">
+                {reviewPairs.map((p) => (
+                  <tr key={p.id} className="bg-amber-50/50">
+                    <td className="py-2.5 pr-4 text-gray-700 align-top">{p.question}</td>
+                    <td className="py-2.5 pr-4 text-gray-600 align-top">{p.answer}</td>
+                    <td className="py-2.5 align-top" onClick={(e) => e.stopPropagation()}>
+                      <span className="flex items-center gap-2">
+                        <button
+                          onClick={() => handleApprove(p.id)}
+                          disabled={approvingId === p.id}
+                          className="text-xs text-green-700 border border-green-300 bg-green-50 hover:bg-green-100 rounded px-2 py-0.5 disabled:opacity-50"
+                        >
+                          {approvingId === p.id ? "…" : "Approve"}
+                        </button>
+                        {deleteConfirm === p.id ? (
+                          <>
+                            <button onClick={() => handleDelete(p.id)} className="text-xs text-red-600 hover:underline">Delete</button>
+                            <button onClick={() => setDeleteConfirm(null)} className="text-xs text-gray-400 hover:underline">Cancel</button>
+                          </>
+                        ) : (
+                          <button onClick={() => setDeleteConfirm(p.id)} className="text-xs text-gray-400 hover:text-red-500">Delete</button>
+                        )}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </SectionCard>
       )}
 
@@ -882,24 +911,17 @@ function QASection() {
             The AI also auto-saves answers it discovers while filling forms — approve them above.
           </p>
         ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left border-b border-gray-100">
-                <th className="pb-2 font-medium text-gray-600 w-2/5">Question</th>
-                <th className="pb-2 font-medium text-gray-600">Answer</th>
-                <th className="pb-2 font-medium text-gray-600 w-24">Category</th>
-                <th className="pb-2 w-16"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-50">
+          <>
+            <div className="md:hidden space-y-2.5">
               {trustedPairs.map((p) => (
-                <tr key={p.id} className="hover:bg-blue-50 cursor-pointer"
+                <div
+                  key={p.id}
                   onClick={() => deleteConfirm !== p.id && setModalPair(p)}
-                  title="Click to edit">
-                  <td className="py-2.5 pr-4 text-gray-700 align-top">{p.question}</td>
-                  <td className="py-2.5 pr-4 text-gray-600 align-top">{p.answer}</td>
-                  <td className="py-2.5 pr-4 align-top">
-                    <span className={`text-xs px-1.5 py-0.5 rounded ${
+                  className="rounded-lg border border-gray-200 bg-white p-3 space-y-1.5 text-sm cursor-pointer active:bg-gray-50"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="font-medium text-gray-800 break-words min-w-0">{p.question}</p>
+                    <span className={`shrink-0 text-xs px-1.5 py-0.5 rounded ${
                       p.category === "auto"
                         ? "bg-purple-100 text-purple-700"
                         : p.category === "user"
@@ -908,24 +930,70 @@ function QASection() {
                     }`}>
                       {p.category ?? "—"}
                     </span>
-                  </td>
-                  <td className="py-2.5 align-top" onClick={(e) => e.stopPropagation()}>
+                  </div>
+                  <p className="text-gray-600 break-words">{p.answer}</p>
+                  <div className="pt-1 flex justify-end" onClick={(e) => e.stopPropagation()}>
                     {deleteConfirm === p.id ? (
-                      <span className="flex items-center gap-1.5 text-xs">
+                      <span className="flex items-center gap-2 text-xs">
                         <button onClick={() => handleDelete(p.id)} className="text-red-600 hover:underline">Delete</button>
                         <button onClick={() => setDeleteConfirm(null)} className="text-gray-400 hover:underline">Cancel</button>
                       </span>
                     ) : (
-                      <button onClick={() => setDeleteConfirm(p.id)}
-                        className="text-xs text-gray-300 hover:text-red-500 px-1" title="Delete">
-                        x
+                      <button onClick={() => setDeleteConfirm(p.id)} className="text-xs text-gray-400 hover:text-red-500">
+                        Delete
                       </button>
                     )}
-                  </td>
-                </tr>
+                  </div>
+                </div>
               ))}
-            </tbody>
-          </table>
+            </div>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left border-b border-gray-100">
+                    <th className="pb-2 font-medium text-gray-600 w-2/5">Question</th>
+                    <th className="pb-2 font-medium text-gray-600">Answer</th>
+                    <th className="pb-2 font-medium text-gray-600 w-24">Category</th>
+                    <th className="pb-2 w-16"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {trustedPairs.map((p) => (
+                    <tr key={p.id} className="hover:bg-blue-50 cursor-pointer"
+                      onClick={() => deleteConfirm !== p.id && setModalPair(p)}
+                      title="Click to edit">
+                      <td className="py-2.5 pr-4 text-gray-700 align-top">{p.question}</td>
+                      <td className="py-2.5 pr-4 text-gray-600 align-top">{p.answer}</td>
+                      <td className="py-2.5 pr-4 align-top">
+                        <span className={`text-xs px-1.5 py-0.5 rounded ${
+                          p.category === "auto"
+                            ? "bg-purple-100 text-purple-700"
+                            : p.category === "user"
+                            ? "bg-blue-50 text-blue-600"
+                            : "text-gray-400"
+                        }`}>
+                          {p.category ?? "—"}
+                        </span>
+                      </td>
+                      <td className="py-2.5 align-top" onClick={(e) => e.stopPropagation()}>
+                        {deleteConfirm === p.id ? (
+                          <span className="flex items-center gap-1.5 text-xs">
+                            <button onClick={() => handleDelete(p.id)} className="text-red-600 hover:underline">Delete</button>
+                            <button onClick={() => setDeleteConfirm(null)} className="text-gray-400 hover:underline">Cancel</button>
+                          </span>
+                        ) : (
+                          <button onClick={() => setDeleteConfirm(p.id)}
+                            className="text-xs text-gray-300 hover:text-red-500 px-1" title="Delete">
+                            x
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </SectionCard>
     </>

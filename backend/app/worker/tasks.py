@@ -1880,12 +1880,15 @@ def cloud_auto_apply_task(self, queued_job_id: str, user_id: str, trigger: str =
         tailored_tex = (chosen.get("tailored_tex") or "").strip()
         if resume_txt or tailored_tex:
             pdf_bytes: bytes | None = None
-            try:
-                from app.services.tex_pdf import compile_tex_or_text_to_pdf
-                pdf_bytes = await compile_tex_or_text_to_pdf(tailored_tex or None, resume_txt or None)
-            except Exception:
-                if resume_txt:
-                    pdf_bytes = _text_to_pdf_bytes(resume_txt)
+            if tailored_tex:
+                try:
+                    from app.services.tex_pdf import compile_tex_or_text_to_pdf
+                    pdf_bytes = await compile_tex_or_text_to_pdf(tailored_tex, resume_txt or None)
+                except Exception:
+                    if resume_txt:
+                        pdf_bytes = _text_to_pdf_bytes(resume_txt)
+            elif resume_txt:
+                pdf_bytes = _text_to_pdf_bytes(resume_txt)
             if pdf_bytes:
                 with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
                     tf.write(pdf_bytes)

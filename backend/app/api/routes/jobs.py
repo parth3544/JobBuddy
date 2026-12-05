@@ -492,8 +492,8 @@ async def _load_queue_rows(
         if cached and cached[0] == sig:
             kept_ids = cached[1]
         else:
-            if need_description:
-                desc_by_id = {j.id: j.description for j in jobs}
+            if need_description or user_deg_rank is None:
+                desc_by_id = {j.id: getattr(j, "description", None) for j in jobs} if need_description else {}
             else:
                 ids = [j.id for j in jobs]
                 desc_by_id = dict(
@@ -568,12 +568,6 @@ async def list_queue(
     sees jobs that have passed full config matching. Pass include_pending=true to see them.
     slim=true leaves out the full description (the dashboard uses /queue/page instead).
     """
-    from app.services.cache import user_cache_get, user_cache_set
-    uid = str(current_user.id)
-    cached = await user_cache_get(uid, "queue_stats")
-    if cached is not None:
-        return cached
-
     await _recover_stale_applying(db, current_user.id)
     jobs, _ = await _load_queue_rows(
         db, current_user, status, include_pending, match_config_location, limit=limit,
@@ -794,7 +788,6 @@ async def sync_queue_statuses(
             select(
                 QueuedJob.id,
                 QueuedJob.status,
-                QueuedJob.apply_step,
                 QueuedJob.error_message,
                 QueuedJob.match_score,
                 QueuedJob.match_verdict,
@@ -808,7 +801,7 @@ async def sync_queue_statuses(
         "statuses": {
             str(r.id): {
                 "status": r.status,
-                "apply_step": r.apply_step,
+                "apply_step": None,
                 "error_message": r.error_message,
                 "match_score": r.match_score,
                 "match_verdict": r.match_verdict,
@@ -1018,6 +1011,7 @@ async def get_blocked_fields(
         "extension error",
     })
     by_q: dict[str, dict] = {}
+    unresolved_job_ids: set = set()
     for job in paused:
         seen_intents_in_job: set[str] = set()
         for raw_field in (job.blocked_fields or []):
@@ -1042,6 +1036,7 @@ async def get_blocked_fields(
             if qa_ans and qa_ans.confidence >= 0.75:
                 continue
 
+            unresolved_job_ids.add(job.id)
             ftype, opts, sugg = _infer_hints(q_text, ftype, opts, sugg)
             group_key = canonical_intent(q_text) or q_text.lower()
             matched_key = next(
@@ -1067,7 +1062,7 @@ async def get_blocked_fields(
                 if sugg and not by_q[matched_key]["suggested_answer"]:
                     by_q[matched_key]["suggested_answer"] = sugg
 
-    payload = {"blocked_questions": list(by_q.values()), "paused_job_count": len(paused)}
+    payload = {"blocked_questions": list(by_q.values()), "paused_job_count": len(unresolved_job_ids)}
     await user_cache_set(uid, "blocked_fields", payload, ttl_sec=60)
     return payload
 
@@ -1091,12 +1086,6 @@ async def resolve_blocked_field(
     target = body.question.strip()
     if not target:
         return {"resolved_jobs": 0, "unblocked_jobs": 0, "unblocked_job_ids": []}
-
-    from app.services.cache import user_cache_get, user_cache_set
-    uid = str(current_user.id)
-    cached = await user_cache_get(uid, "blocked_fields")
-    if cached is not None:
-        return cached
 
     result = await db.execute(
         select(QueuedJob).where(

@@ -54,26 +54,26 @@ const MODULES = [
 
 export default function WelcomePage() {
   return (
-    <div className="relative -mx-5 sm:-mx-6 -my-8 overflow-hidden">
+    <div className="relative -mx-4 sm:-mx-6 -my-5 sm:-my-8 overflow-x-hidden">
       {/* ── Top Bar ── */}
-      <header className="relative z-20 max-w-5xl mx-auto px-6 pt-6 flex items-center justify-between">
+      <header className="relative z-20 max-w-5xl mx-auto px-4 sm:px-6 pt-5 sm:pt-6 flex items-center justify-between gap-2">
         <JobBuddyLogo size="md" />
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <Link
             href="/ats-checker"
-            className="text-sm font-medium text-fern hover:text-fern-hover px-3 py-1.5 rounded-control transition-colors"
+            className="hidden sm:inline-flex text-sm font-medium text-fern hover:text-fern-hover px-3 py-1.5 rounded-control transition-colors whitespace-nowrap"
           >
             ATS Checker
           </Link>
           <Link
             href="/login"
-            className="text-sm font-medium text-ink-2 hover:text-ink px-3 py-1.5 rounded-control transition-colors"
+            className="text-xs sm:text-sm font-medium text-ink-2 hover:text-ink px-2.5 sm:px-3 py-1.5 rounded-control transition-colors whitespace-nowrap"
           >
             Sign in
           </Link>
           <Link
             href="/login"
-            className="bg-fern text-white px-4 py-2 rounded-control text-sm font-semibold hover:bg-fern-hover shadow-sm transition-all"
+            className="bg-fern text-white px-3 sm:px-4 py-2 rounded-control text-xs sm:text-sm font-semibold hover:bg-fern-hover shadow-sm transition-all whitespace-nowrap"
           >
             Get started
           </Link>
@@ -153,7 +153,7 @@ export default function WelcomePage() {
             The Copilot Stack
           </span>
           <h2 className="font-display text-3xl font-bold text-ink mb-2">
-            Four modules, one pipeline
+            Five modules, one pipeline
           </h2>
           <p className="text-ink-2 text-sm sm:text-base max-w-lg mx-auto">
             From automated discovery to reviewed submission — built to keep you in the driver&apos;s seat.

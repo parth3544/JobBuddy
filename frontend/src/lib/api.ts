@@ -413,7 +413,7 @@ export function preloadAppData() {
     "/jobs/queue/stats",
     "/profile/",
     "/settings/llm",
-    "/history?limit=100&offset=0",
+    "/history?limit=50&offset=0&slim=true",
   ];
   void Promise.allSettled(
     targets.map(async (path) => {
@@ -427,6 +427,8 @@ export function preloadAppData() {
   );
 }
 
+const _inflightGets = new Map<string, Promise<unknown>>();
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || "GET").toUpperCase();
   if (method !== "GET" && path !== "/jobs/queue/statuses") {
@@ -437,27 +439,40 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       _preloadCache.delete(path);
       return cached.data as T;
     }
-  }
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...authHeader(),
-      ...init?.headers,
-    },
-  });
-  if (!res.ok) {
-    const message = await parseErrorMessage(res);
-    // On 401, clear the stale token and email so AuthGuard redirects to /login on next render
-    if (res.status === 401 && typeof window !== "undefined") {
-      localStorage.removeItem("auth_token");
-      localStorage.removeItem("user_email");
+    const inflight = _inflightGets.get(path);
+    if (inflight) {
+      return inflight as Promise<T>;
     }
-    throw new Error(message);
   }
-  // 204 No Content — nothing to parse
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+  const run = async (): Promise<T> => {
+    const res = await fetch(`${BASE}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeader(),
+        ...init?.headers,
+      },
+    });
+    if (!res.ok) {
+      const message = await parseErrorMessage(res);
+      // On 401, clear the stale token and email so AuthGuard redirects to /login on next render
+      if (res.status === 401 && typeof window !== "undefined") {
+        localStorage.removeItem("auth_token");
+        localStorage.removeItem("user_email");
+      }
+      throw new Error(message);
+    }
+    // 204 No Content — nothing to parse
+    if (res.status === 204) return undefined as T;
+    return res.json() as Promise<T>;
+  };
+
+  if (method === "GET" && !init?.signal) {
+    const p = run().finally(() => { _inflightGets.delete(path); });
+    _inflightGets.set(path, p);
+    return p;
+  }
+  return run();
 }
 
 // ─── API surface ──────────────────────────────────────────────────────────────

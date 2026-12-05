@@ -244,8 +244,74 @@ export function QueuePanel() {
         <span className="text-xs text-gray-400">{visibleJobs.length} of {jobs.length} jobs</span>
       </div>
 
-      {/* Job table */}
-      <div className="bg-white rounded-panel border border-gray-200 overflow-x-auto">
+      {/* Mobile queue cards */}
+      <div className="md:hidden space-y-2.5">
+        {visibleJobs.map((job) => (
+          <div
+            key={job.id}
+            onClick={() => setExpandedId(expandedId === job.id ? null : job.id)}
+            className="bg-white rounded-panel border border-gray-200 p-3.5 space-y-2 cursor-pointer"
+          >
+            <div className="flex items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={selected.has(job.id)}
+                onClick={(e) => e.stopPropagation()}
+                onChange={() => toggleSelect(job.id)}
+                className="mt-1 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <div className="min-w-0 flex-1">
+                <a
+                  href={job.job_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="font-semibold text-sm text-gray-900 hover:underline break-words block"
+                >
+                  {job.job_title ?? "Unknown Title"}
+                </a>
+                <p className="text-xs text-gray-500 truncate">
+                  {job.company_name ?? "—"} · {job.source ?? "—"}
+                </p>
+              </div>
+              <StatusBadge status={job.status} />
+            </div>
+
+            {job.status === "applying" && job.error_message && (
+              <p className="text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 rounded px-2.5 py-1.5 font-medium break-words">
+                Live step: {job.error_message}
+              </p>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+              <span className="text-gray-400">{formatDate(job.queued_at, true)}</span>
+              <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
+                {(job.status === "paused" || job.status === "failed") && (
+                  <button onClick={() => handleRetry(job.id)} className="text-blue-600 font-medium hover:underline">
+                    Retry
+                  </button>
+                )}
+                {job.status === "done" && (
+                  <Link href="/history" className="text-indigo-600 font-medium hover:underline">
+                    View filled
+                  </Link>
+                )}
+                {job.status === "applying" && (
+                  <button onClick={() => handleForceFail(job.id)} className="text-red-500 font-medium hover:underline">
+                    Force Fail
+                  </button>
+                )}
+                <button onClick={() => handleDeleteJob(job.id)} className="text-gray-400 hover:text-red-600" title="Delete">
+                  ✕
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Desktop job table */}
+      <div className="hidden md:block bg-white rounded-panel border border-gray-200 overflow-x-auto">
         <table className="w-full text-sm min-w-[640px]">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>

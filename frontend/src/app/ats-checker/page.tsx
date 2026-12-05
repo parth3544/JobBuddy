@@ -278,7 +278,7 @@ export default function AtsCheckerPage() {
                 Ready to inspect your resume
               </h2>
               <p className="text-sm text-ink-2 max-w-md mx-auto">
-                Upload a PDF or paste your resume on the left. Add a job description for full
+                Upload a PDF or paste your resume to begin. Add a job description for full
                 keyword gap analysis, or run a standalone ATS readiness check.
               </p>
               <div className="grid sm:grid-cols-3 gap-3 pt-4 text-left">

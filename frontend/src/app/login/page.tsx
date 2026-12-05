@@ -43,8 +43,8 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center px-4">
-      <div className="bento-card rounded-3xl p-8 w-full max-w-md">
+    <div className="min-h-[85vh] flex items-center justify-center px-1 sm:px-4">
+      <div className="bento-card rounded-3xl p-5 sm:p-8 w-full max-w-md">
         <div className="mb-6">
           <JobBuddyLogo size="lg" subtitle="AI Job Application Copilot" />
         </div>

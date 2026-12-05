@@ -1,3 +1,4 @@
+import os
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 
@@ -12,11 +13,14 @@ _connect_args = (
     else {}
 )
 
+_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "8"))
+_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "12"))
+
 engine = create_async_engine(
     settings.database_url,
     echo=False,
-    pool_size=2,
-    max_overflow=3,
+    pool_size=_POOL_SIZE,
+    max_overflow=_MAX_OVERFLOW,
     pool_timeout=15,
     pool_recycle=180,
     pool_use_lifo=True,

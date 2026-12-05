@@ -86,6 +86,19 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(math.sqrt(x))
 
 
+_http_client: httpx.Client | None = None
+
+
+def _get_http_client() -> httpx.Client:
+    global _http_client
+    if _http_client is None:
+        _http_client = httpx.Client(
+            timeout=5.0,
+            headers={"User-Agent": "JobBuddy/1.0"},
+        )
+    return _http_client
+
+
 @lru_cache(maxsize=512)
 def _geocode(query: str) -> tuple[float, float, tuple[float, float, float, float], str] | None:
     """Resolve a location string via OpenStreetMap Nominatim.
@@ -96,11 +109,9 @@ def _geocode(query: str) -> tuple[float, float, tuple[float, float, float, float
     if not q:
         return None
     try:
-        resp = httpx.get(
+        resp = _get_http_client().get(
             "https://nominatim.openstreetmap.org/search",
             params={"q": q, "format": "json", "limit": 1},
-            headers={"User-Agent": "JobBuddy/1.0"},
-            timeout=5.0,
         )
         if resp.status_code != 200:
             return None
@@ -135,10 +146,16 @@ _GEO_MISS_TTL_SEC = 86400    # "not found" (or a network error) is retried after
 _memo: dict[tuple[str, str], object] = {}
 
 
+_redis_client = None
+
+
 def _redis():
-    import redis
-    from app.config import settings
-    return redis.Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=0.5)
+    global _redis_client
+    if _redis_client is None:
+        import redis
+        from app.config import settings
+        _redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=0.5)
+    return _redis_client
 
 
 def _cache_key(kind: str, q: str) -> str:
@@ -225,9 +242,9 @@ def _match_single_location(
     # 2. Dynamic geographic resolution via Nominatim (shared cache first).
     #    The user's own configured place may always be looked up (one call per
     #    config); job places only when the caller allows network calls.
-    cfg_geo = _geo(cfg_loc, allow_network=True)
+    cfg_geo = _geo(cfg_loc, allow_network=allow_network)
     job_geo = _geo(loc, allow_network=allow_network)
-    if job_geo is _UNKNOWN:
+    if cfg_geo is _UNKNOWN or job_geo is _UNKNOWN:
         return True, "ok (not checked offline)"
     if cfg_geo and job_geo:
         cfg_lat, cfg_lon, cfg_bbox, cfg_type = cfg_geo

@@ -199,6 +199,7 @@ async def fetch_page_async(url: str) -> ScrapeResult:
         return ScrapeResult(url, html, visible, used_playwright=False, ok=ok)
 
     logger.info("scraper async: falling back to Playwright for %s", url)
+    await asyncio.to_thread(_PLAYWRIGHT_SEMAPHORE.acquire)
     try:
         html = await _playwright_fetch(url)
         soup = BeautifulSoup(html, "html.parser")
@@ -207,6 +208,8 @@ async def fetch_page_async(url: str) -> ScrapeResult:
     except Exception as exc:
         logger.error("scraper async: Playwright failed for %s: %s", url, exc)
         return ScrapeResult(url, html, visible, used_playwright=False, ok=ok)
+    finally:
+        _PLAYWRIGHT_SEMAPHORE.release()
 
 
 # ── Text utilities ────────────────────────────────────────────────────────────
