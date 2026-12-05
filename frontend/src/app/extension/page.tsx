@@ -119,7 +119,26 @@ export default function ExtensionPage() {
 
       {/* Supported sites */}
       <h2 className="font-semibold text-gray-900 mb-4">Supported Platforms</h2>
-      <div className="bg-white rounded-panel border border-gray-200 overflow-x-auto">
+      <div className="md:hidden space-y-2.5">
+        {SUPPORTED_SITES.map((s) => (
+          <div key={s.name} className="bg-white rounded-panel border border-gray-200 p-3.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="font-medium text-sm text-gray-900 truncate">{s.name}</p>
+              <p className="text-xs font-mono text-gray-500 truncate">{s.url}</p>
+            </div>
+            {s.status === "full" ? (
+              <span className="shrink-0 text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full font-medium">
+                Full
+              </span>
+            ) : (
+              <span className="shrink-0 text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full font-medium">
+                Partial
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="hidden md:block bg-white rounded-panel border border-gray-200 overflow-x-auto">
         <table className="w-full text-sm min-w-[520px]">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>

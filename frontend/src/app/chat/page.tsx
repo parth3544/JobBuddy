@@ -33,7 +33,9 @@ export default function ChatPage() {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (messages.length > 1 || loading) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [messages, loading]);
 
   async function send(text: string = input) {
@@ -72,7 +74,7 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-7.5rem)] max-w-4xl mx-auto">
+    <div className="flex flex-col h-[calc(100dvh-10.5rem)] md:h-[calc(100dvh-7.5rem)] max-w-4xl mx-auto">
       {/* Agent Header */}
       <div className="bento-card rounded-panel px-5 py-3.5 mb-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -205,8 +207,8 @@ export default function ChatPage() {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKey}
             placeholder="Ask something or tell me a fact about yourself…"
-            rows={1}
-            className="flex-1 bg-transparent border-0 px-3 py-2 text-sm text-ink resize-none focus:outline-none focus:shadow-none"
+            rows={2}
+            className="flex-1 bg-transparent border-0 px-3 py-1.5 text-sm leading-snug text-ink resize-none focus:outline-none focus:shadow-none"
           />
           <button
             onClick={() => send()}

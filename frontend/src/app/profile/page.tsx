@@ -1272,6 +1272,7 @@ function SavedResumesSection({
             type="file"
             accept=".pdf,application/pdf"
             onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
+            className="w-full max-w-full text-xs text-gray-600 file:mr-3 file:rounded-lg file:border-0 file:bg-fern-soft file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-fern hover:file:bg-fern-soft/80"
           />
           <label className="flex items-center gap-1.5">
             <input

@@ -49,9 +49,9 @@ export default function DashboardPage() {
       api.jobs.getConfig().catch(() => null),
     ]).then(([apps, stats, blocked, config]) =>
       setData({
-        apps,
+        apps: Array.isArray(apps) ? apps : [],
         stats,
-        questions: blocked?.blocked_questions.length ?? 0,
+        questions: blocked?.blocked_questions?.length ?? 0,
         pausedJobs: blocked?.paused_job_count ?? 0,
         config,
       })

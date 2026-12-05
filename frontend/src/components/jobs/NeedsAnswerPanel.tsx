@@ -143,7 +143,7 @@ export function NeedsAnswerPanel() {
     );
   }
 
-  if (!data || (data.paused_job_count === 0 && data.blocked_questions.length === 0) || data.blocked_questions.length === 0) {
+  if (!data || (data.paused_job_count === 0 && (data.blocked_questions?.length ?? 0) === 0) || (data.blocked_questions?.length ?? 0) === 0) {
     return (
       <div className="space-y-4">
         <AlertMessage msg={msg} />

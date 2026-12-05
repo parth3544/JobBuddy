@@ -82,10 +82,11 @@ export function AIModelQuickSwitcher({ className = "" }: { className?: string })
     }
   }
 
+  const safeModels = Array.isArray(models) ? models : [];
   const options =
-    models.some((m) => m.id === modelName) || !modelName
-      ? models
-      : [{ id: modelName, label: modelName }, ...models];
+    safeModels.some((m) => m.id === modelName) || !modelName
+      ? safeModels
+      : [{ id: modelName, label: modelName }, ...safeModels];
 
   return (
     <div className={`rounded-control border border-line bg-canvas px-4 py-3 ${className}`}>
