@@ -168,6 +168,7 @@ def search_jobs(
     max_results: int = 50,
     experience_levels: list[str] | None = None,
     session_token: str | None = None,
+    start_page: int = 1,
     _delay: bool = True,
 ) -> list[JobListing]:
     """
@@ -200,7 +201,7 @@ def search_jobs(
     try:
         resp = httpx.get(
             f"{_API_BASE}{_DRIVES_PATH}",
-            params={"page": "1"},
+            params={"page": str(max(1, start_page))},
             headers=headers,
             timeout=20.0,
             follow_redirects=True,

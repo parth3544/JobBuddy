@@ -315,7 +315,9 @@ def search_linkedin_jobs_task(self, user_id: str) -> dict:
     return {"found": len(listings), "staged": len(new_ids)}
 
 
-def _scrape_platform_for_location(platform: str, cfg, db, target_location: str | None) -> list:
+def _scrape_platform_for_location(
+    platform: str, cfg, db, target_location: str | None, start_page: int = 1
+) -> list:
     """Run the scraper for one platform and one target location. Returns raw listings."""
     search_days: int = getattr(cfg, "search_days", 7) or 7
 
@@ -327,6 +329,7 @@ def _scrape_platform_for_location(platform: str, cfg, db, target_location: str |
             remote_only=bool(cfg.remote_only),
             max_results=100,
             search_days=search_days,
+            start_page=start_page,
         )
     if platform == "internshala":
         return internshala_scraper.search_jobs(
@@ -339,6 +342,7 @@ def _scrape_platform_for_location(platform: str, cfg, db, target_location: str |
             experience_levels=cfg.experience_levels or [],
             max_results=25,
             enrich=False,  # enrich_queued_job_task enriches surviving jobs in parallel
+            start_page=start_page,
         )
     if platform == "acciojobs":
         from app.models.profile import LLMSettings as _LLMSettings
@@ -355,6 +359,7 @@ def _scrape_platform_for_location(platform: str, cfg, db, target_location: str |
             max_results=50,
             experience_levels=cfg.experience_levels or [],
             session_token=acciojobs_token,
+            start_page=start_page,
         )
     if platform == "naukri":
         return naukri_scraper.search_jobs(
@@ -365,6 +370,7 @@ def _scrape_platform_for_location(platform: str, cfg, db, target_location: str |
             remote_preferred=bool(cfg.remote_only),
             search_days=search_days,
             enrich=False,
+            start_page=start_page,
         )
     if platform == "indeed":
         from app.models.profile import LLMSettings as _LLMSettings
@@ -400,6 +406,7 @@ def _scrape_platform_for_location(platform: str, cfg, db, target_location: str |
             experience_levels=cfg.experience_levels or [],
             remote_preferred=bool(cfg.remote_only),
             bearer_token=_wf_token,
+            start_page=start_page,
         )
     if platform == "ycombinator":
         return startup_scrapers.search_ycombinator(
@@ -436,20 +443,21 @@ def _scrape_platform_for_location(platform: str, cfg, db, target_location: str |
             experience_levels=cfg.experience_levels or [],
             remote_preferred=bool(cfg.remote_only),
             search_days=search_days,
+            start_page=start_page,
         )
     return []  # unknown / not-yet-supported platform
 
 
-def _scrape_platform(platform: str, cfg, db) -> list:
+def _scrape_platform(platform: str, cfg, db, start_page: int = 1) -> list:
     """Run the scraper for one platform across all configured locations."""
     locations = split_config_locations(cfg.location) or [None]
     if len(locations) == 1:
-        return _scrape_platform_for_location(platform, cfg, db, locations[0])
+        return _scrape_platform_for_location(platform, cfg, db, locations[0], start_page=start_page)
 
     combined: list = []
     seen_urls: set[str] = set()
     for loc in locations:
-        for item in _scrape_platform_for_location(platform, cfg, db, loc):
+        for item in _scrape_platform_for_location(platform, cfg, db, loc, start_page=start_page):
             url = item.get("job_url") if isinstance(item, dict) else getattr(item, "job_url", None)
             if url and url in seen_urls:
                 continue
@@ -506,8 +514,15 @@ def _filter_runnable_platforms(platforms: list[str], db, user_id) -> tuple[list[
     default_retry_delay=60 * 10,
 )
 def search_platform_task(self, user_id: str, platform: str) -> dict:
-    """Search a single platform — dispatched in parallel by search_all_platforms_task."""
+    """Search a single platform — pool-first + paginated shared query cursor."""
     from app.models.job_search import JobSearchConfig
+    from app.services.job_pool import (
+        acquire_scrape_plan,
+        advance_search_cursor,
+        compute_search_signature,
+        match_pool_jobs_for_user,
+        upsert_pooled_jobs,
+    )
 
     try:
         with _sync_session() as db:
@@ -517,25 +532,58 @@ def search_platform_task(self, user_id: str, platform: str) -> dict:
             if not cfg or not cfg.keywords:
                 return {"skipped": "no config"}
 
-            try:
-                listings = _scrape_platform(platform, cfg, db)
-            except RateLimitError as exc:
-                raise self.retry(exc=exc)
-            except Exception as exc:
-                logger.warning("%s search failed user=%s: %s", platform, user_id, exc)
-                return {"platform": platform, "error": str(exc)}
+            # 1. Serve unseen matching jobs from the shared internal job pool first
+            pool_pending_ids, pool_ready_count = match_pool_jobs_for_user(db, user_id, platform, cfg)
 
-            new_ids = _queue_listings(db, user_id, listings, platform, cfg)
+            # 2. Check if this normalized search config was recently scraped by another user
+            sig = compute_search_signature(
+                platform,
+                list(cfg.keywords or []),
+                location=cfg.location,
+                remote_only=bool(cfg.remote_only),
+                search_days=getattr(cfg, "search_days", 7) or 7,
+            )
+            should_scrape, start_page = acquire_scrape_plan(db, sig, platform)
+
+            listings: list = []
+            scraped_pending_ids: list[str] = []
+            if should_scrape:
+                try:
+                    listings = _scrape_platform(platform, cfg, db, start_page=start_page)
+                except RateLimitError as exc:
+                    db.commit()
+                    for job_id in pool_pending_ids:
+                        enrich_queued_job_task.delay(job_id, user_id)
+                    raise self.retry(exc=exc)
+                except Exception as exc:
+                    logger.warning("%s search failed user=%s: %s", platform, user_id, exc)
+                    db.commit()
+                    for job_id in pool_pending_ids:
+                        enrich_queued_job_task.delay(job_id, user_id)
+                    return {"platform": platform, "error": str(exc), "pool_staged": len(pool_pending_ids) + pool_ready_count}
+
+                new_pool_count, _ = upsert_pooled_jobs(db, listings, platform)
+                advance_search_cursor(db, sig, platform, len(listings), new_pool_count)
+                scraped_pending_ids = _queue_listings(db, user_id, listings, platform, cfg)
+
             db.commit()
 
-        for job_id in new_ids:
+        all_pending = [*pool_pending_ids, *scraped_pending_ids]
+        for job_id in all_pending:
             enrich_queued_job_task.delay(job_id, user_id)
 
+        total_staged = len(all_pending) + pool_ready_count
         logger.info(
-            "search_platform_task user=%s platform=%s: found=%d staged=%d",
-            user_id, platform, len(listings), len(new_ids),
+            "search_platform_task user=%s platform=%s pool_hit=%s page=%d found=%d staged=%d",
+            user_id, platform, not should_scrape, start_page, len(listings), total_staged,
         )
-        return {"platform": platform, "found": len(listings), "staged": len(new_ids)}
+        return {
+            "platform": platform,
+            "pool_hit": not should_scrape,
+            "page": start_page,
+            "found": len(listings),
+            "staged": total_staged,
+        }
     finally:
         decrement_search_active(user_id)
 
@@ -990,10 +1038,12 @@ def enrich_queued_job_task(self, job_id: str, user_id: str) -> dict:
 
         # Hard gate: job page explicitly says applications are closed
         if enriched.get("closed"):
+            from app.services.job_pool import sync_enrichment_to_pool
             job.status = "skipped"
             job.enrich_status = "done"
             job.error_message = "ETL filter: application closed / job expired"
             job.enriched_at = datetime.utcnow()
+            sync_enrichment_to_pool(db, job.job_url, is_closed=True)
             db.commit()
             logger.info("enrich CLOSED job=%s url=%s", job_id, job.job_url[:60])
             return {"job_id": job_id, "status": "skipped", "reason": "closed"}
@@ -1087,6 +1137,17 @@ def enrich_queued_job_task(self, job_id: str, user_id: str) -> dict:
                 job_id, len(job.skills or []), job.salary_text, job.experience_years,
             )
 
+        from app.services.job_pool import sync_enrichment_to_pool
+        sync_enrichment_to_pool(
+            db,
+            job.job_url,
+            enriched={
+                **enriched,
+                "location": job.location or enriched.get("location"),
+                "salary": job.salary_text or enriched.get("salary"),
+            },
+            is_closed=False,
+        )
         job.enrich_status = "done"
         job.enriched_at = datetime.utcnow()
         db.commit()
@@ -1155,71 +1216,7 @@ def process_queued_job_task(self, queued_job_id: str) -> dict:
     return {"status": "applying", "job_id": queued_job_id}
 
 
-def _text_to_pdf_bytes(text: str) -> bytes:
-    """
-    Generate a clean, minimal valid PDF 1.4 document from plain resume text
-    without requiring external PDF writer dependencies.
-    """
-    import textwrap
-
-    lines: list[str] = []
-    for raw_line in (text or "Resume").splitlines():
-        wrapped = textwrap.wrap(raw_line.strip(), width=88) or [""]
-        lines.extend(wrapped)
-    lines = lines[:110]  # up to ~2 pages
-
-    def _pdf_escape(s: str) -> str:
-        # Keep printable Latin-1/ASCII so standard Helvetica Type1 font renders cleanly
-        safe = s.encode("latin-1", "replace").decode("latin-1")
-        return safe.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-
-    pages_lines = [lines[i : i + 52] for i in range(0, max(1, len(lines)), 52)]
-    # Object IDs: 1=Catalog, 2=Pages, 3=Font, then per-page (Page, Content)
-    objs: list[bytes] = []
-    page_ids: list[int] = []
-    next_id = 4
-    page_objs: list[tuple[int, int, bytes]] = []
-    for chunk in pages_lines:
-        pid = next_id
-        cid = next_id + 1
-        next_id += 2
-        page_ids.append(pid)
-        stream_parts = ["BT", "/F1 10 Tf", "50 750 Td", "13 TL"]
-        for ln in chunk:
-            stream_parts.append(f"({_pdf_escape(ln)}) Tj T*")
-        stream_parts.append("ET")
-        stream_bytes = "\n".join(stream_parts).encode("latin-1")
-        page_objs.append((pid, cid, stream_bytes))
-
-    kids_str = " ".join(f"{pid} 0 R" for pid in page_ids)
-    objs.append(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
-    objs.append(f"2 0 obj\n<< /Type /Pages /Kids [{kids_str}] /Count {len(page_ids)} >>\nendobj\n".encode("latin-1"))
-    objs.append(b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
-    for pid, cid, stream_bytes in page_objs:
-        objs.append(
-            f"{pid} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {cid} 0 R >>\nendobj\n".encode("latin-1")
-        )
-        objs.append(
-            f"{cid} 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n".encode("latin-1")
-            + stream_bytes
-            + b"\nendstream\nendobj\n"
-        )
-
-    out = bytearray(b"%PDF-1.4\n")
-    offsets: list[int] = [0]
-    for obj in objs:
-        offsets.append(len(out))
-        out.extend(obj)
-    xref_pos = len(out)
-    out.extend(f"xref\n0 {len(offsets)}\n".encode("latin-1"))
-    out.extend(b"0000000000 65535 f \n")
-    for off in offsets[1:]:
-        out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
-    out.extend(
-        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
-    )
-    return bytes(out)
+from app.worker.queue_utils import text_to_pdf_bytes as _text_to_pdf_bytes
 
 
 async def _resolve_apply_portal(job_url: str, max_hops: int = 2) -> tuple[str, str]:
@@ -2375,6 +2372,20 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
                 career_urls.append(u)
 
         seen = build_seen_state(db, user_id)
+
+        # Pool-first: deliver unseen matching career-page jobs already discovered by other users
+        from app.services.job_pool import (
+            acquire_scrape_plan,
+            advance_search_cursor,
+            compute_search_signature,
+            match_pool_jobs_for_user,
+            sync_enrichment_to_pool,
+            upsert_pooled_jobs,
+        )
+        _, pool_career_ready = match_pool_jobs_for_user(db, user_id, "career_page", cfg, seen=seen)
+        if pool_career_ready:
+            db.commit()
+
         from app.models.profile import UserProfile as _CareerUserProfile
         from app.worker.job_filters import (
             extract_user_degree_rank as _career_extract_deg,
@@ -2388,8 +2399,15 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
         career_user_skills = [str(x) for x in _skills_raw] if isinstance(_skills_raw, list) else []
         remote_only = bool(getattr(cfg, "remote_only", False))
 
-        total_added = 0
+        total_added = pool_career_ready
         results_by_url: dict[str, int] = {}
+
+        # Precompute shared pagination/freshness plans per career URL before thread pool fetch
+        career_plans: dict[str, tuple[str, bool, int]] = {}
+        for c_url in career_urls:
+            c_sig = compute_search_signature("career_page", keywords_lower[:2], extra_url=c_url)
+            c_scrape, c_page = acquire_scrape_plan(db, c_sig, "career_page", freshness_hours=6)
+            career_plans[c_url] = (c_sig, c_scrape, c_page)
 
         from app.worker.career_page_catalog import CATALOG as _CATALOG
         catalog_templates = {e.url: e.search_url for e in _CATALOG if getattr(e, "search_url", None)}
@@ -2397,8 +2415,12 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
         def _fetch_one_career_url(c_url: str) -> tuple[str, list[dict]]:
             import json as _json
 
-            # 6h Redis cache per (url, primary keyword) so 250+ catalog scans stay fast
-            cache_key = f"jobbuddy:career_cache:v2:{hashlib.sha256((c_url + '|' + ','.join(keywords_lower[:2])).encode()).hexdigest()[:16]}"
+            _, should_scrape, start_page = career_plans.get(c_url, ("", True, 1))
+            if not should_scrape:
+                return c_url, []
+
+            # 6h Redis cache per (url, primary keyword, page) so 250+ catalog scans stay fast
+            cache_key = f"jobbuddy:career_cache:v3:{hashlib.sha256((c_url + '|' + ','.join(keywords_lower[:2]) + '|' + str(start_page)).encode()).hexdigest()[:16]}"
             try:
                 r = _redis_client()
                 cached = r.get(cache_key)
@@ -2409,15 +2431,16 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
 
             # The resolver works out HOW this site searches (ATS API, Workday
             # searchText, its own search form, or a probed ?param=) once, caches
-            # that plan for 7 days, and runs the user's keywords through it.
+            # that plan for 7 days, and runs the user's keywords through it with pagination.
             from app.worker.career_search import search_career_page
             plan, extracted = search_career_page(
                 c_url,
                 list(cfg.keywords or []),
                 html_extractor=lambda html, url: _extract_jobs_from_html(html, url, keywords_lower, cfg),
                 catalog_template=catalog_templates.get(c_url),
+                start_page=start_page,
             )
-            logger.info("Career search %s via %s: %d jobs", c_url, plan.kind, len(extracted))
+            logger.info("Career search %s (page=%d) via %s: %d jobs", c_url, start_page, plan.kind, len(extracted))
 
             try:
                 r = _redis_client()
@@ -2451,6 +2474,10 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
 
         for career_url, jobs_data in prefetched:
             try:
+                c_sig, c_scraped, _ = career_plans.get(career_url, ("", False, 1))
+                if c_scraped and c_sig:
+                    new_pool, _ = upsert_pooled_jobs(db, jobs_data, "career_page")
+                    advance_search_cursor(db, c_sig, "career_page", len(jobs_data), new_pool)
                 if not jobs_data:
                     results_by_url[career_url] = 0
                     continue
@@ -2656,6 +2683,18 @@ def _scan_career_pages(self, user_id: str, category: str | None = None) -> dict:
                         ).on_conflict_do_nothing(index_elements=["user_id", "job_url"])
                     )
                     seen.add(url, title, company, enriched_location or job.get("location") or "")
+                    sync_enrichment_to_pool(
+                        db,
+                        url,
+                        enriched={
+                            "skills": enriched_skills,
+                            "experience": experience_str,
+                            "description": description,
+                            "salary": enriched_salary,
+                            "location": enriched_location or job.get("location"),
+                        },
+                        is_closed=False,
+                    )
                     added += 1
 
                 # Commit per URL — partial results saved even if a later URL fails

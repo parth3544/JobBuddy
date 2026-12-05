@@ -488,6 +488,7 @@ def search_jobs(
     remote_preferred: bool = False,
     search_days: int = 7,
     enrich: bool = True,
+    start_page: int = 1,
     _delay: bool = True,
 ) -> list[JobListing]:
     """
@@ -511,6 +512,17 @@ def search_jobs(
         time.sleep(random.uniform(1.0, 2.5))
 
     combos    = _build_query_combos(keywords, location, experience_levels, search_days=search_days)
+    if start_page > 1:
+        paged_combos: list[str] = []
+        for u in combos:
+            if "/jobs-listings" in u:
+                paged_combos.append(f"{u}{'&' if '?' in u else '?'}pageNo={start_page}")
+            elif "?" in u:
+                base_u, qs = u.split("?", 1)
+                paged_combos.append(f"{base_u}-{start_page}?{qs}")
+            else:
+                paged_combos.append(f"{u}-{start_page}")
+        combos = paged_combos
     try:
         raw_jobs = asyncio.run(_playwright_search_combos(combos, max_results, enrich=enrich))
     except Exception as exc:

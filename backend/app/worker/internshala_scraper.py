@@ -530,6 +530,7 @@ def search_jobs(
     experience_levels: list[str] | None = None,
     max_results: int = 25,
     enrich: bool = False,
+    start_page: int = 1,
     _delay: bool = True,
 ) -> list[JobListing]:
     """
@@ -560,6 +561,11 @@ def search_jobs(
         salary_min=salary_min,
         salary_currency=salary_currency,
     )
+    if start_page > 1:
+        url_list = [
+            (f"{u.rstrip('/')}/page-{start_page}/", label)
+            for u, label in url_list
+        ]
 
     raw: list[dict] = []
     seen_urls: set[str] = set()

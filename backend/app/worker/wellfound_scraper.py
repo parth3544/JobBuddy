@@ -560,6 +560,7 @@ def search_jobs(
     experience_levels: list[str] | None = None,
     remote_preferred: bool = False,
     bearer_token: str | None = None,
+    start_page: int = 1,
     _delay: bool = True,
 ) -> list[JobListing]:
     """
@@ -600,6 +601,11 @@ def search_jobs(
 
     # ── Path 1: httpx scrape (public or authenticated) ────────────────────────
     urls = _build_urls(keywords, location)
+    if start_page > 1:
+        urls = [
+            f"{u}{'&' if '?' in u else '?'}page={start_page}"
+            for u in urls
+        ]
     for url in urls:
         if len(raw_jobs) >= max_results:
             break
@@ -644,8 +650,8 @@ def search_jobs(
         for kw in combos:
             if len(raw_jobs) >= max_results:
                 break
-            logger.info("Wellfound GraphQL: kw=%r loc_slug=%r", kw, loc_slug)
-            listings = _graphql_search(kw, loc_slug, bearer_token)
+            logger.info("Wellfound GraphQL: kw=%r loc_slug=%r page=%d", kw, loc_slug, max(1, start_page))
+            listings = _graphql_search(kw, loc_slug, bearer_token, page=max(1, start_page))
             logger.info("Wellfound GraphQL %r → %d raw items", kw, len(listings))
             new = 0
             for raw in listings:

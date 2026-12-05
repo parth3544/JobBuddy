@@ -83,6 +83,8 @@ class QueuedJob(Base):
             "ix_queued_jobs_user_status_priority",
             "user_id", "status", text("priority_score DESC"), text("queued_at DESC"),
         ),
+        Index("ix_queued_jobs_user_enrich_queued", "user_id", "enrich_status", "queued_at"),
+        Index("ix_queued_jobs_user_fp", "user_id", "job_fingerprint"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -136,3 +138,62 @@ class QueuedJob(Base):
     posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="queued_jobs")
+
+
+class PooledJob(Base):
+    """
+    Shared internal job pool across all users.
+    Scraped listings are stored here once (deduped by canonical_url & job_fingerprint)
+    and matched per user into QueuedJob so multiple users with overlapping search
+    configs don't trigger redundant external scrapes or duplicate detail fetches.
+    """
+    __tablename__ = "pooled_jobs"
+    __table_args__ = (
+        Index("ix_pooled_jobs_source_last_seen", "source", text("last_seen_at DESC")),
+        Index("ix_pooled_jobs_fingerprint", "job_fingerprint"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    canonical_url: Mapped[str] = mapped_column(String(1000), unique=True, nullable=False)
+    job_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    job_fingerprint: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+    job_title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    company_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    location: Mapped[str | None] = mapped_column(Text, nullable=True)
+    salary_text: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    description_snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
+    easy_apply: Mapped[bool] = mapped_column(Boolean, default=False)
+    source: Mapped[str] = mapped_column(String(100), nullable=False)
+
+    # Shared enrichment data (populated once, reused across all users)
+    skills: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    experience_years: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    job_level: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    job_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_enriched: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_closed: Mapped[bool] = mapped_column(Boolean, default=False)
+    enriched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class SearchCursor(Base):
+    """
+    Shared search methodology + pagination cursor per normalized query signature.
+    Prevents re-scraping identical queries within the freshness window and advances
+    page offsets on subsequent runs so the same page-1 jobs don't repeat endlessly.
+    """
+    __tablename__ = "search_cursors"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    signature: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    source: Mapped[str] = mapped_column(String(64), nullable=False)
+    next_page: Mapped[int] = mapped_column(Integer, default=1)
+    last_scraped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_new_jobs: Mapped[int] = mapped_column(Integer, default=0)
+    total_scraped: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -189,6 +189,57 @@ def fill_template(template: str, keyword: str) -> str:
     return template.replace("{q}", quote_plus(keyword.strip()))
 
 
+def apply_page_param(url: str, page: int, param_name: str = "page") -> str:
+    """Set or append a 1-based page parameter on `url` when `page > 1`."""
+    if page <= 1:
+        return url
+    parsed = urlparse(url)
+    params = parse_qsl(parsed.query, keep_blank_values=True)
+    known = ("page", "p", "paged", "pageNumber", "pageNo")
+    updated: list[tuple[str, str]] = []
+    replaced = False
+    for k, v in params:
+        if k in known and not replaced:
+            updated.append((k, str(page)))
+            replaced = True
+        else:
+            updated.append((k, v))
+    if not replaced:
+        updated.append((param_name, str(page)))
+    return urlunparse(parsed._replace(query=urlencode(updated)))
+
+
+_NEXT_TEXT_RE = re.compile(r"^(?:next(?:\s*page)?|›|»|→|>)$", re.IGNORECASE)
+
+
+def find_next_page_url(html: str, current_url: str, target_page: int) -> str | None:
+    """Detect the URL for `target_page` (or rel=next) from pagination links in `html`."""
+    if not html or target_page <= 1:
+        return None
+    soup = BeautifulSoup(html, "lxml")
+
+    # 1. Explicit <link rel="next"> or <a rel="next">
+    for tag in soup.find_all(["link", "a"], href=True):
+        rels = [r.lower() for r in (tag.get("rel") or [])]
+        if "next" in rels:
+            href = urljoin(current_url, tag["href"])
+            if href.startswith("http") and href != current_url:
+                return href
+
+    # 2. Explicit target page number in query/path or aria-label/Next text
+    page_param_rx = re.compile(rf"(?:[?&](?:page|p|paged|pageNo|pageNumber)={target_page}\b|/page/{target_page}(?:/|$))", re.I)
+    for a in soup.find_all("a", href=True):
+        href = urljoin(current_url, a["href"])
+        if not href.startswith("http") or href == current_url:
+            continue
+        if page_param_rx.search(href):
+            return href
+        label = " ".join(filter(None, [a.get("aria-label"), a.get_text(" ", strip=True)])).strip()
+        if _NEXT_TEXT_RE.match(label):
+            return href
+    return None
+
+
 def _kw_hits(jobs: list[dict], keyword: str) -> int:
     toks = [t for t in re.findall(r"[a-z0-9+#.]+", keyword.lower()) if len(t) >= 2]
     return sum(1 for j in jobs if toks and all(t in (j.get("title") or "").lower() for t in toks))
@@ -328,21 +379,64 @@ def _template_works(template: str, keyword: str, html_extractor: HtmlExtractor, 
 
 # ── Search ───────────────────────────────────────────────────────────────────
 
+def _fetch_paginated_pages(
+    base_url: str,
+    html_extractor: HtmlExtractor,
+    fetch: Fetcher,
+    start_page: int = 1,
+    max_pages: int = 2,
+    seen: set[str] | None = None,
+) -> list[dict]:
+    """Fetch up to `max_pages` consecutive pages starting from `start_page`."""
+    seen_urls = seen if seen is not None else set()
+    collected: list[dict] = []
+    cur_page = max(1, start_page)
+    cur_url = apply_page_param(base_url, cur_page) if cur_page > 1 else base_url
+    visited_page_urls: set[str] = set()
+
+    for _ in range(max(1, max_pages)):
+        if not cur_url or cur_url in visited_page_urls:
+            break
+        visited_page_urls.add(cur_url)
+        ok, html = fetch(cur_url)
+        if not ok or not html:
+            break
+        page_jobs = html_extractor(html, cur_url)
+        new_on_page = 0
+        for j in page_jobs:
+            u = j.get("url")
+            if u and u not in seen_urls:
+                seen_urls.add(u)
+                collected.append(j)
+                new_on_page += 1
+        next_page = cur_page + 1
+        next_url = find_next_page_url(html, cur_url, next_page)
+        if not next_url:
+            break
+        cur_url = next_url
+        cur_page = next_page
+        if new_on_page == 0:
+            break
+    return collected
+
+
 def search_career_page(
     career_url: str,
     keywords: list[str],
     html_extractor: HtmlExtractor,
     fetch: Fetcher = _default_fetch,
     catalog_template: str | None = None,
+    start_page: int = 1,
+    max_pages: int = 2,
 ) -> tuple[SearchPlan, list[dict]]:
-    """Search one careers URL with the user's keywords. Returns (plan, jobs)."""
+    """Search one careers URL with the user's keywords, supporting pagination."""
     from app.worker.ats_board_scrapers import try_fetch_ats_board_jobs
 
     kws = [k.strip() for k in keywords if k and k.strip()][:MAX_KEYWORDS_PER_SEARCH]
     plan = resolve_plan(career_url, kws[0] if kws else "", html_extractor, fetch, catalog_template)
 
     if plan.kind in ("ats", "workday"):
-        jobs = try_fetch_ats_board_jobs(plan.board_url, [k.lower() for k in kws])
+        jobs = try_fetch_ats_board_jobs(plan.board_url, [k.lower() for k in kws], start_page=start_page)
         if jobs is not None:
             return plan, jobs
         plan = SearchPlan("page", source_url=career_url, note="ATS API failed; page fallback")
@@ -352,14 +446,22 @@ def search_career_page(
         jobs: list[dict] = []
         for kw in kws:
             url = fill_template(plan.template, kw)
-            ok, html = fetch(url)
-            if not ok:
-                continue
-            for j in html_extractor(html, url):
-                if j.get("url") and j["url"] not in seen:
-                    seen.add(j["url"])
-                    jobs.append(j)
+            jobs.extend(
+                _fetch_paginated_pages(
+                    url,
+                    html_extractor,
+                    fetch,
+                    start_page=start_page,
+                    max_pages=max_pages,
+                    seen=seen,
+                )
+            )
         return plan, jobs
 
-    ok, html = fetch(career_url)
-    return plan, (html_extractor(html, career_url) if ok else [])
+    return plan, _fetch_paginated_pages(
+        career_url,
+        html_extractor,
+        fetch,
+        start_page=start_page,
+        max_pages=max_pages,
+    )

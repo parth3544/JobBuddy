@@ -124,7 +124,7 @@ def _workday_posted(text: str | None) -> str | None:
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
 
-def try_fetch_ats_board_jobs(career_url: str, keywords: list[str]) -> list[dict] | None:
+def try_fetch_ats_board_jobs(career_url: str, keywords: list[str], start_page: int = 1) -> list[dict] | None:
     """
     If `career_url` is a Greenhouse, Lever, Ashby, SmartRecruiters or Workday
     board, fetch jobs via the vendor's public JSON API. Returns None if not a
@@ -184,11 +184,12 @@ def try_fetch_ats_board_jobs(career_url: str, keywords: list[str]) -> list[dict]
                 for j in (raw if isinstance(raw, list) else [])
             ]
         elif vendor == "smartrecruiters":
-            # SmartRecruiters searches server-side: one query per keyword.
+            # SmartRecruiters searches server-side: one query per keyword, paginated via offset.
             api_url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
             items, seen_ids = [], set()
+            sr_offset = max(0, start_page - 1) * 100
             for term in search_terms:
-                params = {"limit": 100, **({"q": term} if term else {})}  # q="" returns nothing
+                params = {"limit": 100, "offset": sr_offset, **({"q": term} if term else {})}  # q="" returns nothing
                 resp = httpx.get(api_url, params=params, timeout=12.0, follow_redirects=True)
                 resp.raise_for_status()
                 for j in resp.json().get("content", []):
@@ -211,12 +212,13 @@ def try_fetch_ats_board_jobs(career_url: str, keywords: list[str]) -> list[dict]
                         "from_ats": True,
                     })
         elif vendor == "workday":
-            # Workday searches server-side: POST each keyword as searchText.
+            # Workday searches server-side: POST each keyword as searchText, paginated via offset.
             tenant, wd_num, site = slug.split("|", 2)
             api_url = f"https://{tenant}.{wd_num}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
             items, seen_paths = [], set()
+            base_offset = max(0, start_page - 1) * 40
             for term in search_terms:
-                for offset in (0, 20):
+                for offset in (base_offset, base_offset + 20):
                     resp = httpx.post(
                         api_url,
                         json={"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": term},

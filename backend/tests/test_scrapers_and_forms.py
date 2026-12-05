@@ -191,8 +191,7 @@ def test_job_enricher_internshala_cleans_salary_and_infers_fresher():
 
 
 def test_classify_apply_mode_and_text_to_pdf():
-    from app.worker.queue_utils import classify_apply_mode
-    from app.worker.tasks import _text_to_pdf_bytes
+    from app.worker.queue_utils import classify_apply_mode, text_to_pdf_bytes
 
     assert classify_apply_mode("https://boards.greenhouse.io/acme/jobs/123", "career_page") == "cloud"
     assert classify_apply_mode("https://jobs.lever.co/acme/123", "google_jobs") == "cloud"
@@ -201,7 +200,7 @@ def test_classify_apply_mode_and_text_to_pdf():
     assert classify_apply_mode("https://internshala.com/job/detail/sde-1", "internshala") == "copilot"
     assert classify_apply_mode("https://acme.wd5.myworkday.com/jobs/123", "career_page") == "copilot"
 
-    pdf_bytes = _text_to_pdf_bytes("John Doe\nSoftware Engineer\nPython, FastAPI, React")
+    pdf_bytes = text_to_pdf_bytes("John Doe\nSoftware Engineer\nPython, FastAPI, React")
     assert pdf_bytes.startswith(b"%PDF-1.4")
     assert b"%%EOF" in pdf_bytes
 

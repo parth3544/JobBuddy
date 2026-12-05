@@ -454,6 +454,7 @@ def search_jobs(
     max_results: int = 100,
     search_days: int = 7,
     enrich: bool = False,
+    start_page: int = 1,
     _delay: bool = True,
 ) -> list[JobListing]:
     """
@@ -485,6 +486,7 @@ def search_jobs(
     raw_jobs: list[dict] = []
     seen_urls: set[str] = set()
 
+    page_offset = max(0, start_page - 1)
     with httpx.Client(timeout=30.0, follow_redirects=True) as client:
         for query in queries:
             pages_needed = min(4, (max_results - len(raw_jobs) + 24) // 25)
@@ -500,7 +502,7 @@ def search_jobs(
 
                 html = _fetch_page(
                     client, query, location or "", exp_codes,
-                    remote_only, page * 25, headers,
+                    remote_only, (page_offset + page) * 25, headers,
                     search_days=search_days,
                     _delay=_delay,
                 )

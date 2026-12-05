@@ -1946,3 +1946,25 @@ async def analyze_job_match(
     await db.commit()
 
     return MatchAnalysisResponse(score=score, verdict=verdict, reason=reason, missing=missing)
+
+
+@router.get("/pool/stats")
+async def get_job_pool_stats(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return summary metrics for the shared internal job pool and pagination cursors."""
+    from app.models.job_search import PooledJob, SearchCursor
+
+    total_pooled = (await db.execute(select(func.count(PooledJob.id)))).scalar() or 0
+    enriched_pooled = (
+        await db.execute(
+            select(func.count(PooledJob.id)).where(PooledJob.is_enriched == True)  # noqa: E712
+        )
+    ).scalar() or 0
+    active_cursors = (await db.execute(select(func.count(SearchCursor.id)))).scalar() or 0
+    return {
+        "total_pooled_jobs": int(total_pooled),
+        "enriched_jobs": int(enriched_pooled),
+        "active_cursors": int(active_cursors),
+    }

@@ -611,6 +611,7 @@ def _serpapi_search(
     api_key: str,
     num: int,
     search_days: int = 7,
+    start_offset: int = 0,
 ) -> list[dict]:
     """Run one SerpAPI Google Jobs query, paginating until `num` results are collected."""
     jobs: list[dict] = []
@@ -624,8 +625,9 @@ def _serpapi_search(
             "api_key": api_key,
             "chips": _days_to_chips(search_days),
         }
-        if page > 0:
-            params["start"] = page * 10
+        offset = max(0, start_offset) + page * 10
+        if offset > 0:
+            params["start"] = offset
         try:
             resp = httpx.get(
                 "https://serpapi.com/search",
@@ -1118,6 +1120,7 @@ def search_jobs(
     remote_preferred: bool = False,
     search_days: int = 7,
     enrich: bool = False,
+    start_page: int = 1,
 ) -> list[JobListing]:
     """
     Search Google Jobs. Returns deduplicated, scored, and ranked JobListing objects.
@@ -1145,9 +1148,17 @@ def search_jobs(
     # ── SerpAPI — run all query variants ─────────────────────────────────────
     if serpapi_key:
         per_query = max(10, max_results // len(queries))
+        start_offset = max(0, start_page - 1) * per_query
         for q in queries:
             try:
-                batch = _serpapi_search(q, location, serpapi_key, per_query, search_days=search_days)
+                batch = _serpapi_search(
+                    q,
+                    location,
+                    serpapi_key,
+                    per_query,
+                    search_days=search_days,
+                    start_offset=start_offset,
+                )
                 raw.extend(batch)
                 logger.info("SerpAPI query %r: %d results", q, len(batch))
             except Exception as exc:

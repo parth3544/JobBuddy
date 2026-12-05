@@ -109,6 +109,71 @@ def job_fingerprint(title: str, company: str, location: str = "") -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+def text_to_pdf_bytes(text: str) -> bytes:
+    """
+    Generate a clean, minimal valid PDF 1.4 document from plain resume text
+    without requiring external PDF writer dependencies.
+    """
+    import textwrap
+
+    lines: list[str] = []
+    for raw_line in (text or "Resume").splitlines():
+        wrapped = textwrap.wrap(raw_line.strip(), width=88) or [""]
+        lines.extend(wrapped)
+    lines = lines[:110]
+
+    def _pdf_escape(s: str) -> str:
+        safe = s.encode("latin-1", "replace").decode("latin-1")
+        return safe.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    pages_lines = [lines[i : i + 52] for i in range(0, max(1, len(lines)), 52)]
+    objs: list[bytes] = []
+    page_ids: list[int] = []
+    next_id = 4
+    page_objs: list[tuple[int, int, bytes]] = []
+    for chunk in pages_lines:
+        pid = next_id
+        cid = next_id + 1
+        next_id += 2
+        page_ids.append(pid)
+        stream_parts = ["BT", "/F1 10 Tf", "50 750 Td", "13 TL"]
+        for ln in chunk:
+            stream_parts.append(f"({_pdf_escape(ln)}) Tj T*")
+        stream_parts.append("ET")
+        stream_bytes = "\n".join(stream_parts).encode("latin-1")
+        page_objs.append((pid, cid, stream_bytes))
+
+    kids_str = " ".join(f"{pid} 0 R" for pid in page_ids)
+    objs.append(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    objs.append(f"2 0 obj\n<< /Type /Pages /Kids [{kids_str}] /Count {len(page_ids)} >>\nendobj\n".encode("latin-1"))
+    objs.append(b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+    for pid, cid, stream_bytes in page_objs:
+        objs.append(
+            f"{pid} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {cid} 0 R >>\nendobj\n".encode("latin-1")
+        )
+        objs.append(
+            f"{cid} 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n".encode("latin-1")
+            + stream_bytes
+            + b"\nendstream\nendobj\n"
+        )
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n".encode("latin-1"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    out.extend(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
+    )
+    return bytes(out)
+
+
 def _title_fp(title: str | None, company: str | None) -> str:
     return f"{(title or '').lower().strip()}|{(company or '').lower().strip()}"
 

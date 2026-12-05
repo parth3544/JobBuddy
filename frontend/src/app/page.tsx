@@ -1,7 +1,5 @@
-"use client";
 /**
- * Public landing page — explains the problem and what each module does,
- * over a Three.js animated hero (see Hero3D).
+ * Public landing page — Server Component; only Hero3D runs on the client.
  */
 import Link from "next/link";
 import dynamic from "next/dynamic";
