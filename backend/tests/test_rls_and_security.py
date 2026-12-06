@@ -62,7 +62,20 @@ def test_anti_postman_and_origin_guard(monkeypatch):
         is None
     )
 
-    # 5. Chrome extension origin passes guard
+    # 5. Same-origin browser GET without Origin header (e.g. page refresh) passes guard
+    assert (
+        check_api_client_allowed(
+            "/jobs/queue/page",
+            "GET",
+            {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        is None
+    )
+
+    # 6. Chrome extension origin passes guard
     assert (
         check_api_client_allowed(
             "/settings/llm",

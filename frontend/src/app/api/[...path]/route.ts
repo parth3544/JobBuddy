@@ -40,7 +40,11 @@ async function proxy(
   if (accept) headers.set("accept", accept);
   if (xff) headers.set("x-forwarded-for", xff);
   if (realIp) headers.set("x-real-ip", realIp);
-  if (originHeader) headers.set("origin", originHeader);
+  if (originHeader) {
+    headers.set("origin", originHeader);
+  } else if (secFetchSite === "same-origin" || refererHeader) {
+    headers.set("origin", req.nextUrl.origin);
+  }
   if (refererHeader) headers.set("referer", refererHeader);
   if (secFetchSite) headers.set("sec-fetch-site", secFetchSite);
   if (userAgent) headers.set("user-agent", userAgent);

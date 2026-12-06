@@ -48,12 +48,13 @@ def is_allowed_origin(origin_or_referer: str) -> bool:
         return False
     try:
         parsed = urlparse(origin_or_referer)
-        origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
+        origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/") if parsed.scheme and parsed.netloc else ""
     except Exception:
         return False
     if not origin:
         return False
-    if origin in settings.get_cors_origins():
+    allowed = {o.rstrip("/") for o in settings.get_cors_origins()}
+    if origin in allowed:
         return True
     return bool(re.match(settings.get_cors_origin_regex(), origin))
 
@@ -78,11 +79,12 @@ def check_api_client_allowed(path: str, method: str, headers: dict[str, str]) ->
         referer = lower_headers.get("referer") or ""
         sec_fetch_site = (lower_headers.get("sec-fetch-site") or "").lower()
         is_ext = origin.startswith("chrome-extension://") and is_allowed_origin(origin)
-        is_web = (
+        is_same_origin_browser = sec_fetch_site == "same-origin"
+        is_allowed_browser_origin = (
             (is_allowed_origin(origin) or is_allowed_origin(referer))
-            and sec_fetch_site in ("same-origin", "same-site", "cross-site")
+            and sec_fetch_site in ("same-origin", "same-site", "cross-site", "")
         )
-        if not (is_ext or is_web):
+        if not (is_ext or is_same_origin_browser or is_allowed_browser_origin):
             return "Direct API access outside the web app is not permitted."
 
     return None
