@@ -25,6 +25,15 @@ _HEADERS = {
     "Accept": "application/json, text/html;q=0.9",
 }
 
+_HTML_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
 
 class JobListing(NamedTuple):
     url: str
@@ -189,7 +198,7 @@ def search_ycombinator(
     try:
         resp = httpx.get(
             "https://www.workatastartup.com/jobs",
-            headers=_HEADERS,
+            headers=_HTML_HEADERS,
             timeout=15.0,
             follow_redirects=True,
         )
@@ -199,9 +208,53 @@ def search_ycombinator(
         logger.warning("Y Combinator fetch failed: %s", exc)
         return []
 
+    import json as _json
+
     soup = BeautifulSoup(html, "lxml")
     results: list[JobListing] = []
     seen: set[str] = set()
+
+    # Primary: Inertia.js data-page JSON payload (props.jobs)
+    dp_el = soup.select_one("[data-page]")
+    if dp_el and dp_el.get("data-page"):
+        try:
+            dp = _json.loads(str(dp_el.get("data-page")))
+            yc_jobs = (dp.get("props") or {}).get("jobs") or []
+            for item in yc_jobs:
+                if not isinstance(item, dict):
+                    continue
+                jid = item.get("id")
+                title = str(item.get("title") or "").strip()
+                if not jid or not title:
+                    continue
+                url = f"https://www.workatastartup.com/jobs/{jid}"
+                if url in seen:
+                    continue
+                company = str(item.get("companyName") or "").strip()
+                job_loc = str(item.get("location") or ("Remote" if remote_only else "")).strip()
+                salary = str(item.get("salary") or "").strip()
+                role_type = str(item.get("roleType") or "").strip()
+                one_liner = str(item.get("companyOneLiner") or "").strip()
+                desc = " — ".join(p for p in (role_type, one_liner) if p)
+                if not _matches_keywords(f"{title} {role_type} {one_liner}", keywords):
+                    continue
+                if location and not _location_matches(job_loc, location, remote_only):
+                    continue
+                seen.add(url)
+                results.append(
+                    JobListing(
+                        url=url,
+                        title=title[:200],
+                        company=company[:120],
+                        location=job_loc,
+                        salary=salary,
+                        description=desc[:500],
+                    )
+                )
+                if len(results) >= max_results:
+                    return results
+        except Exception as exc:
+            logger.debug("Y Combinator data-page parse error: %s", exc)
 
     for link in soup.select('a[href*="/jobs/"]'):
         href = (link.get("href") or "").strip()

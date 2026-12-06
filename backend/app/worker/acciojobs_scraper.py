@@ -184,10 +184,6 @@ def search_jobs(
         session_token:     JWT value from Settings → AccioJobs Session Token.
         _delay:            Set False in tests.
     """
-    if not session_token:
-        logger.debug("AccioJobs: no session token — skipping server-side scrape")
-        return []
-
     if _delay:
         time.sleep(random.uniform(1.0, 2.0))
 
@@ -195,8 +191,10 @@ def search_jobs(
         referer=PORTAL_URL,
         origin="https://placement.acciojob.com",
     )
-    # Auth is a custom header — not Authorization and not a cookie
-    headers["acciojob-dps-token"] = session_token
+    # Auth is a custom header — not Authorization and not a cookie.
+    # The public endpoint still returns ONGOING/PRE_QUALIFIED drives without a token.
+    if session_token:
+        headers["acciojob-dps-token"] = session_token
 
     try:
         resp = httpx.get(
@@ -206,6 +204,20 @@ def search_jobs(
             timeout=20.0,
             follow_redirects=True,
         )
+        if resp.status_code in (401, 403) and session_token:
+            logger.warning(
+                "AccioJobs: token rejected (HTTP %d) — falling back to public drives. "
+                "Re-extract from DevTools → Network → 9gqagpugtm… host → acciojob-dps-token header.",
+                resp.status_code,
+            )
+            headers.pop("acciojob-dps-token", None)
+            resp = httpx.get(
+                f"{_API_BASE}{_DRIVES_PATH}",
+                params={"page": str(max(1, start_page))},
+                headers=headers,
+                timeout=20.0,
+                follow_redirects=True,
+            )
     except Exception as exc:
         logger.warning("AccioJobs: request failed: %s", exc)
         return []

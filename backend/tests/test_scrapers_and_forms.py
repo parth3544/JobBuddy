@@ -244,3 +244,125 @@ def test_location_matcher_handles_aliases_and_hybrid_prefixes():
     assert location_matches_config("Hybrid - Gurugram(Sector 34)", "Gurugram")[0] is True
     assert location_matches_config("Bengaluru, Karnataka", "Bangalore")[0] is True
     assert location_matches_config("New York, NY", "Gurugram")[0] is False
+
+
+def test_wellfound_apollo_search_result_and_urls():
+    from app.worker import wellfound_scraper
+
+    assert wellfound_scraper._wellfound_location_slug("Bengaluru") == "bangalore"
+    urls = wellfound_scraper._build_urls(["software engineer"], "Bengaluru")
+    assert urls[0] == "https://wellfound.com/role/l/software-engineer/bangalore"
+    assert "https://wellfound.com/role/software-engineer" in urls
+    assert "https://wellfound.com/role/l/software-engineer" not in urls
+
+    apollo_payload = {
+        "props": {
+            "pageProps": {
+                "apolloState": {
+                    "data": {
+                        "StartupResult:9160805": {
+                            "id": "9160805",
+                            "name": "Fuze",
+                            "slug": "fuzehq",
+                            "highlightedJobListings": [{"__ref": "JobListingSearchResult:2448180"}],
+                        },
+                        "JobListingSearchResult:2448180": {
+                            "__typename": "JobListingSearchResult",
+                            "id": "2448180",
+                            "title": "Software Engineer",
+                            "slug": "software-engineer",
+                            "locationNames": ["Bengaluru"],
+                            "compensation": "$40k – $60k",
+                            "remote": False,
+                            "startup": None,
+                        },
+                    }
+                }
+            }
+        }
+    }
+    jobs = wellfound_scraper._extract_apollo_jobs(apollo_payload)
+    assert len(jobs) == 1
+    assert jobs[0]["company"] == "Fuze"
+    assert jobs[0]["url"] == "https://wellfound.com/jobs/2448180-software-engineer"
+
+
+def test_ycombinator_parses_inertia_data_page(monkeypatch):
+    import html as _html
+    import json as _json
+    from app.worker import startup_scrapers
+
+    payload = {
+        "props": {
+            "jobs": [
+                {
+                    "id": 13302,
+                    "title": "Software Engineer - Backend",
+                    "location": "Remote",
+                    "salary": "$80K - $140K",
+                    "companyName": "Mason",
+                    "roleType": "Backend",
+                    "companyOneLiner": "Smart devices platform",
+                }
+            ]
+        }
+    }
+    encoded = _html.escape(_json.dumps(payload), quote=True)
+    fake_html = f'<html><body><div id="app" data-page="{encoded}"></div></body></html>'
+
+    class _FakeResp:
+        text = fake_html
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(startup_scrapers.httpx, "get", lambda *a, **kw: _FakeResp())
+    jobs = startup_scrapers.search_ycombinator(["software engineer"], "Bengaluru")
+    assert len(jobs) == 1
+    assert jobs[0].company == "Mason"
+    assert jobs[0].url == "https://www.workatastartup.com/jobs/13302"
+
+
+def test_acciojobs_public_and_expired_token_fallback(monkeypatch):
+    from app.worker import acciojobs_scraper
+
+    calls = []
+
+    class _FakeResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+        def json(self):
+            return self._body
+
+    def fake_get(url, params=None, headers=None, **kw):
+        calls.append(headers.get("acciojob-dps-token"))
+        if headers.get("acciojob-dps-token") == "expired-jwt":
+            return _FakeResp(401, {})
+        return _FakeResp(
+            200,
+            {
+                "ONGOING": [
+                    {
+                        "id": "d1",
+                        "name": "Acme Corp",
+                        "customRole": "Backend Engineer",
+                        "jobLocations": [{"city": "Bengaluru"}],
+                        "shortLink": "https://go.acciojob.com/abc",
+                        "isRegistrationOpen": True,
+                    }
+                ],
+                "PRE_QUALIFIED": [],
+            },
+        )
+
+    monkeypatch.setattr(acciojobs_scraper.httpx, "get", fake_get)
+
+    # Without token -> fetches public drives
+    res_no_tok = acciojobs_scraper.search_jobs(["backend"], "Bengaluru", session_token=None, _delay=False)
+    assert len(res_no_tok) == 1
+    assert res_no_tok[0].company == "Acme Corp"
+
+    # With expired token -> retries without token and returns public drives
+    res_expired = acciojobs_scraper.search_jobs(["backend"], "Bengaluru", session_token="expired-jwt", _delay=False)
+    assert len(res_expired) == 1
+    assert calls == [None, "expired-jwt", None]

@@ -20,7 +20,10 @@ HOW
 from __future__ import annotations
 
 import asyncio
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 import logging
 import os
 import threading
@@ -76,7 +79,7 @@ STALE_SLOT_SEC = 600  # no browser task runs this long; a holder this old leaked
 
 def _acquire_blocking(timeout: float = ACQUIRE_TIMEOUT_SEC) -> None:
     global _lock_fd, _held_since
-    if not low_memory_mode():
+    if not low_memory_mode() or fcntl is None:
         if not _thread_slots.acquire(timeout=timeout):
             raise BrowserSlotTimeout("all browser slots busy")
         return

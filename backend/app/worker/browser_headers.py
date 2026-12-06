@@ -9,7 +9,13 @@ All fields match a Windows 11 x64 Chrome 124.0.6367.208 session.
 """
 from __future__ import annotations
 
+import importlib.util
 import random
+
+_HAS_BROTLI = bool(
+    importlib.util.find_spec("brotli") or importlib.util.find_spec("brotlicffi")
+)
+_ACCEPT_ENCODING = "gzip, deflate, br" if _HAS_BROTLI else "gzip, deflate"
 
 # Three distinct Chrome fingerprints — rotated per request to avoid
 # fingerprint-level rate limiting that matches on exact header values.
@@ -92,10 +98,8 @@ def chrome_headers(
         **fp,
         "Accept":          accept,
         "Accept-Language": "en-US,en;q=0.9",
-        # Only encodings httpx can actually decode: gzip/deflate natively,
-        # br via the brotli package. Advertising zstd (real Chrome sends it)
-        # makes servers respond with bodies we store as binary garbage.
-        "Accept-Encoding": "gzip, deflate, br",
+        # Only advertise encodings httpx can actually decode in this environment.
+        "Accept-Encoding": _ACCEPT_ENCODING,
         "Connection":      "keep-alive",
         "DNT":             "1",
         "Sec-Fetch-Dest":  "document",

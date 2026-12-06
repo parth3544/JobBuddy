@@ -73,23 +73,23 @@ class JobListing(NamedTuple):
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
-# Wellfound uses specific location slugs — map common names to confirmed slugs
+# Wellfound uses specific location slugs — map common names to verified 200-OK slugs
 _LOCATION_SLUGS: dict[str, str] = {
     "delhi": "delhi-in",
-    "new delhi": "delhi-in",
+    "new delhi": "new-delhi",
     "delhi ncr": "delhi-in",
     "ncr": "delhi-in",
-    "gurgaon": "delhi-in",
-    "gurugram": "delhi-in",
-    "noida": "delhi-in",
-    "bangalore": "bengaluru-karnataka-india",
-    "bengaluru": "bengaluru-karnataka-india",
-    "mumbai": "mumbai-maharashtra-india",
-    "hyderabad": "hyderabad-telangana-india",
-    "pune": "pune-maharashtra-india",
-    "chennai": "chennai-tamil-nadu-india",
+    "gurgaon": "gurgaon",
+    "gurugram": "gurugram",
+    "noida": "noida",
+    "bangalore": "bangalore",
+    "bengaluru": "bangalore",
+    "mumbai": "mumbai",
+    "hyderabad": "hyderabad",
+    "pune": "pune",
+    "chennai": "india",
     "india": "india",
-    "remote": "remote",
+    "remote": "india",
     "san francisco": "san-francisco-ca",
     "new york": "new-york-city-ny",
     "london": "london-england",
@@ -120,33 +120,32 @@ def _build_urls(keywords: list[str], location: str | None) -> list[str]:
     e.g. /role/l/software-engineer/delhi-in
 
     Combinator order:
-      1. /jobs?role[0]={kw}&location[0]={loc}  ← most reliable (fewer 403s)
-      2. /role/l/{kw-slug}/{loc-slug}          ← targeted SSR pages
-      3. /role/l/{kw-slug}                     ← keyword only, broader
-      4. Combined pair if multi-keyword
+      1. /role/l/{kw-slug}/{loc-slug}          ← targeted SSR pages (200 OK)
+      2. /role/{kw-slug}                       ← keyword only, broader (200 OK; /role/l/{kw} 404s)
+      3. Combined pair if multi-keyword
+      4. /jobs?role[0]={kw}&location[0]={loc}  ← generic fallback
     """
     combos: list[str] = []
     loc_slug = _wellfound_location_slug(location)
-
-    # /jobs? search URL first — survives more IPs than /role/l/ pages
-    for kw in keywords[:3]:
-        params: dict = {"role[0]": kw}
-        if location:
-            params["location[0]"] = location
-        combos.append(f"{_BASE}/jobs?{urlencode(params)}")
 
     for kw in keywords[:3]:
         kw_slug = _slug(kw)
         if loc_slug:
             combos.append(f"{_BASE}/role/l/{kw_slug}/{loc_slug}")
-        combos.append(f"{_BASE}/role/l/{kw_slug}")
+        combos.append(f"{_BASE}/role/{kw_slug}")
 
     # Combined pair
     if len(keywords) >= 2:
         combined_slug = _slug(" ".join(keywords[:2]))
         if loc_slug:
             combos.append(f"{_BASE}/role/l/{combined_slug}/{loc_slug}")
-        combos.append(f"{_BASE}/role/l/{combined_slug}")
+        combos.append(f"{_BASE}/role/{combined_slug}")
+
+    for kw in keywords[:2]:
+        params: dict = {"role[0]": kw}
+        if location:
+            params["location[0]"] = location
+        combos.append(f"{_BASE}/jobs?{urlencode(params)}")
 
     # Deduplicate preserving order
     seen: set[str] = set()
@@ -182,26 +181,51 @@ def _extract_apollo_jobs(data: dict) -> list[dict]:
     if not apollo:
         return []
 
+    # Build reverse map from Startup/StartupResult -> highlightedJobListings / jobListings
+    job_to_startup: dict[str, dict] = {}
+    for skey, sraw in apollo.items():
+        if not isinstance(sraw, dict) or not skey.startswith(("Startup:", "StartupResult:")):
+            continue
+        for field in ("highlightedJobListings", "jobListings"):
+            refs = sraw.get(field)
+            if not isinstance(refs, list):
+                continue
+            for item in refs:
+                if isinstance(item, dict) and item.get("__ref"):
+                    job_to_startup[item["__ref"]] = sraw
+
     jobs: list[dict] = []
     for key, raw in apollo.items():
-        if not key.startswith("JobListing:") or raw.get("__typename") != "JobListing":
+        if not isinstance(raw, dict):
+            continue
+        is_job = (
+            key.startswith(("JobListing:", "JobListingSearchResult:"))
+            or raw.get("__typename") in ("JobListing", "JobListingSearchResult")
+        )
+        if not is_job:
             continue
 
         title = raw.get("title") or ""
         if not title:
             continue
 
-        startup_ref = (raw.get("startup") or {}).get("__ref", "")
-        startup = apollo.get(startup_ref, {}) if startup_ref else {}
+        startup_ref = (raw.get("startup") or {}).get("__ref", "") if isinstance(raw.get("startup"), dict) else ""
+        startup = (
+            apollo.get(startup_ref, {})
+            if startup_ref
+            else job_to_startup.get(key, {})
+        )
         company = startup.get("name", "") if isinstance(startup, dict) else ""
         company_slug = startup.get("slug", "") if isinstance(startup, dict) else ""
 
-        job_slug = raw.get("slug") or str(raw.get("id", ""))
-        url = (
-            f"{_BASE}/{company_slug}/jobs/{job_slug}"
-            if company_slug
-            else f"{_BASE}/jobs/{job_slug}"
-        )
+        job_id = str(raw.get("id") or "").strip()
+        job_slug = str(raw.get("slug") or job_id).strip()
+        if job_id and job_slug and not job_slug.startswith(f"{job_id}-") and job_slug != job_id:
+            url = f"{_BASE}/jobs/{job_id}-{job_slug}"
+        elif company_slug and job_slug:
+            url = f"{_BASE}/{company_slug}/jobs/{job_slug}"
+        else:
+            url = f"{_BASE}/jobs/{job_slug}"
 
         salary = str(raw.get("compensation") or "").strip()
         if not salary:
