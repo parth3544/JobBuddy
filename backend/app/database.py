@@ -1,6 +1,7 @@
 import os
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
-from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import DeclarativeBase, Session
 
 from app.config import settings
 
@@ -29,6 +30,17 @@ engine = create_async_engine(
 )
 
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+
+
+@event.listens_for(Session, "after_begin")
+def _apply_rls_user_context(session: Session, transaction, connection) -> None:
+    """Re-apply PostgreSQL RLS `app.current_user_id` at the start of every transaction."""
+    uid = session.info.get("rls_user_id")
+    if uid and connection.dialect.name == "postgresql":
+        connection.execute(
+            text("SELECT set_config('app.current_user_id', :uid, true)"),
+            {"uid": str(uid)},
+        )
 
 
 class Base(DeclarativeBase):

@@ -346,13 +346,13 @@ def _scrape_platform_for_location(
         )
     if platform == "acciojobs":
         from app.models.profile import LLMSettings as _LLMSettings
-        from app.services.crypto import decrypt as _decrypt
+        from app.services.crypto import decrypt_for_user as _decrypt_for_user
         llm_row = db.execute(
             select(_LLMSettings).where(_LLMSettings.user_id == cfg.user_id)
         ).scalar_one_or_none()
         acciojobs_token = None
         if llm_row and llm_row.encrypted_acciojobs_token:
-            acciojobs_token = _decrypt(llm_row.encrypted_acciojobs_token)
+            acciojobs_token = _decrypt_for_user(llm_row.encrypted_acciojobs_token, cfg.user_id)
         return acciojobs_scraper.search_jobs(
             keywords=cfg.keywords,
             location=target_location,
@@ -374,13 +374,13 @@ def _scrape_platform_for_location(
         )
     if platform == "indeed":
         from app.models.profile import LLMSettings as _LLMSettings
-        from app.services.crypto import decrypt as _decrypt
+        from app.services.crypto import decrypt_for_user as _decrypt_for_user
         _llm = db.execute(
             select(_LLMSettings).where(_LLMSettings.user_id == cfg.user_id)
         ).scalar_one_or_none()
         _serp_key = None
         if _llm and _llm.encrypted_serpapi_key:
-            _serp_key = _decrypt(_llm.encrypted_serpapi_key)
+            _serp_key = _decrypt_for_user(_llm.encrypted_serpapi_key, cfg.user_id)
         return indeed_scraper.search_jobs(
             keywords=cfg.keywords,
             location=target_location,
@@ -392,13 +392,13 @@ def _scrape_platform_for_location(
         )
     if platform == "wellfound":
         from app.models.profile import LLMSettings as _LLMSettings
-        from app.services.crypto import decrypt as _decrypt
+        from app.services.crypto import decrypt_for_user as _decrypt_for_user
         _llm = db.execute(
             select(_LLMSettings).where(_LLMSettings.user_id == cfg.user_id)
         ).scalar_one_or_none()
         _wf_token = None
         if _llm and _llm.encrypted_wellfound_token:
-            _wf_token = _decrypt(_llm.encrypted_wellfound_token)
+            _wf_token = _decrypt_for_user(_llm.encrypted_wellfound_token, cfg.user_id)
         return wellfound_scraper.search_jobs(
             keywords=cfg.keywords,
             location=target_location,
@@ -428,13 +428,13 @@ def _scrape_platform_for_location(
         )
     if platform == "google":
         from app.models.profile import LLMSettings as _LLMSettings
-        from app.services.crypto import decrypt as _decrypt
+        from app.services.crypto import decrypt_for_user as _decrypt_for_user
         llm_row = db.execute(
             select(_LLMSettings).where(_LLMSettings.user_id == cfg.user_id)
         ).scalar_one_or_none()
         serpapi_key = None
         if llm_row and llm_row.encrypted_serpapi_key:
-            serpapi_key = _decrypt(llm_row.encrypted_serpapi_key)
+            serpapi_key = _decrypt_for_user(llm_row.encrypted_serpapi_key, cfg.user_id)
         return google_jobs_scraper.search_jobs(
             keywords=cfg.keywords,
             location=target_location,
@@ -2149,17 +2149,18 @@ def scan_post_sources_task(self, user_id: str) -> dict:
         llm_row = db.execute(
             select(LLMSettings).where(LLMSettings.user_id == user_id)
         ).scalar_one_or_none()
+        from app.services.crypto import decrypt_for_user as _decrypt_for_user
         serpapi_key: str | None = None
         if llm_row and llm_row.encrypted_serpapi_key:
-            serpapi_key = decrypt(llm_row.encrypted_serpapi_key)
+            serpapi_key = _decrypt_for_user(llm_row.encrypted_serpapi_key, user_id)
 
         youtube_api_key: str | None = None
         if llm_row and getattr(llm_row, "encrypted_youtube_key", None):
-            youtube_api_key = decrypt(llm_row.encrypted_youtube_key)
+            youtube_api_key = _decrypt_for_user(llm_row.encrypted_youtube_key, user_id)
 
         li_at_cookie: str | None = None
         if llm_row and llm_row.encrypted_linkedin_cookie:
-            li_at_cookie = decrypt(llm_row.encrypted_linkedin_cookie)
+            li_at_cookie = _decrypt_for_user(llm_row.encrypted_linkedin_cookie, user_id)
 
         keywords = cfg.keywords
         expanded_kw = expand_keywords([k.lower() for k in keywords])

@@ -14,6 +14,7 @@ from app.log_redaction import install as install_log_redaction
 install_log_redaction()  # never print API keys from request URLs
 from app.database import engine
 from app.limiter import check_global_ip_rate_limit, limiter, real_client_ip
+from app.services.client_guard import check_api_client_allowed
 from app.api.routes import auth, profile, apply, jobs, history, chat, extension, ats, gmail, telegram
 from app.api.routes import settings as settings_routes
 
@@ -55,6 +56,10 @@ async def bot_and_flood_protection(request: Request, call_next):
     path = request.url.path.lower()
     if any(path.startswith(p) for p in _BOT_PROBE_PREFIXES):
         return JSONResponse(status_code=404, content={"detail": "Not found"})
+
+    block_reason = check_api_client_allowed(path, request.method, dict(request.headers))
+    if block_reason:
+        return JSONResponse(status_code=403, content={"detail": block_reason})
 
     if request.method != "OPTIONS" and path != "/health":
         ip = real_client_ip(request)

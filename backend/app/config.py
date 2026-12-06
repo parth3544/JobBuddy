@@ -52,6 +52,8 @@ class Settings(BaseSettings):
 
     # Comma-separated list of allowed frontend origins (plus chrome-extension://*)
     cors_origins: str = "http://localhost:3000"
+    # Block Postman, curl, and other non-browser API clients on private/auth routes
+    block_api_clients: bool = True
 
     def get_cors_origins(self) -> list[str]:
         # Starlette matches allow_origins EXACTLY, so a "chrome-extension://*"

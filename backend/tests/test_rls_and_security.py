@@ -1,0 +1,80 @@
+import uuid
+import pytest
+from cryptography.fernet import InvalidToken
+
+
+def test_user_bound_encryption_prevents_cross_user_decryption():
+    from app.services.crypto import encrypt, encrypt_for_user, decrypt_for_user
+
+    user_a = uuid.uuid4()
+    user_b = uuid.uuid4()
+    secret = "sk-secret-api-key-123456"
+
+    ct = encrypt_for_user(secret, user_a)
+    assert ct.startswith("u1:")
+    assert decrypt_for_user(ct, user_a) == secret
+
+    with pytest.raises(InvalidToken):
+        decrypt_for_user(ct, user_b)
+
+    # Legacy global ciphertext remains readable for backward compatibility
+    legacy_ct = encrypt(secret)
+    assert decrypt_for_user(legacy_ct, user_a) == secret
+
+
+def test_anti_postman_and_origin_guard(monkeypatch):
+    from app.config import settings
+    from app.services.client_guard import check_api_client_allowed
+
+    monkeypatch.setattr(settings, "block_api_clients", True)
+
+    # 1. Postman User-Agent is blocked
+    err_pm = check_api_client_allowed(
+        "/settings/llm",
+        "GET",
+        {
+            "User-Agent": "PostmanRuntime/7.39.0",
+            "Origin": "http://localhost:3000",
+            "Sec-Fetch-Site": "same-origin",
+        },
+    )
+    assert err_pm is not None and "Direct API client" in err_pm
+
+    # 2. curl User-Agent is blocked
+    err_curl = check_api_client_allowed("/profile/", "GET", {"User-Agent": "curl/8.4.0"})
+    assert err_curl is not None
+
+    # 3. Spoofed Mozilla UA without valid Origin/Referer + Sec-Fetch-Site is blocked
+    err_direct = check_api_client_allowed("/settings/llm", "GET", {"User-Agent": "Mozilla/5.0"})
+    assert err_direct is not None
+
+    # 4. Valid browser Origin + Sec-Fetch-Site passes guard
+    assert (
+        check_api_client_allowed(
+            "/settings/llm",
+            "GET",
+            {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Origin": "http://localhost:3000",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        is None
+    )
+
+    # 5. Chrome extension origin passes guard
+    assert (
+        check_api_client_allowed(
+            "/settings/llm",
+            "GET",
+            {
+                "User-Agent": "Mozilla/5.0",
+                "Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            },
+        )
+        is None
+    )
+
+    # 6. Health & OAuth callback remain exempt
+    assert check_api_client_allowed("/health", "GET", {"User-Agent": "curl/8.4.0"}) is None
+    assert check_api_client_allowed("/gmail/callback", "GET", {"User-Agent": "Mozilla/5.0"}) is None

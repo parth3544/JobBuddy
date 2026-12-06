@@ -162,8 +162,9 @@ def get_api_keys(llm_settings) -> list[str]:
     """
     if not llm_settings:
         return []
-    from app.services.crypto import decrypt
+    from app.services.crypto import decrypt_for_user
 
+    uid = getattr(llm_settings, "user_id", None)
     keys: list[str] = []
     seen: set[str] = set()
 
@@ -172,7 +173,7 @@ def get_api_keys(llm_settings) -> list[str]:
         if not enc:
             continue
         try:
-            plain = decrypt(enc)
+            plain = decrypt_for_user(enc, uid)
         except Exception:
             continue
         if plain and plain not in seen:
@@ -182,7 +183,7 @@ def get_api_keys(llm_settings) -> list[str]:
     primary_enc = getattr(llm_settings, "encrypted_api_key", None) or ""
     if primary_enc:
         try:
-            plain = decrypt(primary_enc)
+            plain = decrypt_for_user(primary_enc, uid)
             if plain and plain not in seen:
                 keys.insert(0, plain)
         except Exception:

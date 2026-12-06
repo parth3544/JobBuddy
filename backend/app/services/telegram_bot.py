@@ -168,7 +168,7 @@ def notify_new_job_sync(db, user_id: str, job) -> None:
     """Best-effort push of a newly queued job to the user's Telegram chat."""
     from sqlalchemy import select
     from app.models.profile import LLMSettings
-    from app.services.crypto import decrypt
+    from app.services.crypto import decrypt_for_user
 
     try:
         row = db.execute(
@@ -176,7 +176,7 @@ def notify_new_job_sync(db, user_id: str, job) -> None:
         ).scalar_one_or_none()
         if not row or not row.encrypted_telegram_bot_token or not row.telegram_chat_id:
             return
-        bot_token = decrypt(row.encrypted_telegram_bot_token)
+        bot_token = decrypt_for_user(row.encrypted_telegram_bot_token, user_id)
         text, markup = format_job_card(job)
         send_telegram_message_sync(bot_token, row.telegram_chat_id, text, reply_markup=markup)
     except Exception as exc:

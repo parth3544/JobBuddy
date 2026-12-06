@@ -17,7 +17,7 @@ from app.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
 from app.models.profile import LLMSettings
-from app.services.crypto import encrypt, decrypt
+from app.services.crypto import encrypt_for_user, decrypt_for_user
 
 router = APIRouter()
 
@@ -142,7 +142,7 @@ async def save_llm_settings(
             return _llm_to_response(s)
         raise HTTPException(status_code=400, detail="At least one API key is required")
 
-    encrypted_list = [encrypt(k) for k in raw_keys]
+    encrypted_list = [encrypt_for_user(k, current_user.id) for k in raw_keys]
 
     if s:
         s.provider = body.provider
@@ -185,7 +185,7 @@ async def add_llm_key(
         raise HTTPException(status_code=400, detail="This API key is already in your rotation pool")
 
     updated_plain = [*existing_plain, new_key]
-    encrypted_list = [encrypt(k) for k in updated_plain]
+    encrypted_list = [encrypt_for_user(k, current_user.id) for k in updated_plain]
     s.encrypted_api_key = encrypted_list[0]
     s.encrypted_api_keys = encrypted_list
     await db.commit()
@@ -212,7 +212,7 @@ async def delete_llm_key(
         raise HTTPException(status_code=400, detail="Cannot remove the only remaining API key")
 
     remaining = [k for i, k in enumerate(existing_plain) if i != index]
-    encrypted_list = [encrypt(k) for k in remaining]
+    encrypted_list = [encrypt_for_user(k, current_user.id) for k in remaining]
     s.encrypted_api_key = encrypted_list[0]
     s.encrypted_api_keys = encrypted_list
     await db.commit()
@@ -463,7 +463,7 @@ async def get_serpapi_settings(
     s = result.scalar_one_or_none()
     if not s or not s.encrypted_serpapi_key:
         return SerpApiKeyResponse(configured=False, api_key_hint="")
-    hint = "****..." + decrypt(s.encrypted_serpapi_key)[-4:]
+    hint = "****..." + decrypt_for_user(s.encrypted_serpapi_key, current_user.id)[-4:]
     return SerpApiKeyResponse(configured=True, api_key_hint=hint)
 
 
@@ -473,7 +473,7 @@ async def save_serpapi_key(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    encrypted = encrypt(body.api_key)
+    encrypted = encrypt_for_user(body.api_key, current_user.id)
     result = await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))
     s = result.scalar_one_or_none()
     if s:
@@ -524,7 +524,7 @@ async def get_linkedin_cookie(
     s = result.scalar_one_or_none()
     if not s or not s.encrypted_linkedin_cookie:
         return LinkedInCookieResponse(configured=False, hint="")
-    raw = decrypt(s.encrypted_linkedin_cookie)
+    raw = decrypt_for_user(s.encrypted_linkedin_cookie, current_user.id)
     hint = raw[:4] + "…" + raw[-4:] if len(raw) > 8 else "****"
     return LinkedInCookieResponse(configured=True, hint=hint)
 
@@ -537,7 +537,7 @@ async def save_linkedin_cookie(
 ):
     if not body.li_at.strip():
         raise HTTPException(status_code=400, detail="li_at cookie value is required")
-    encrypted = encrypt(body.li_at.strip())
+    encrypted = encrypt_for_user(body.li_at.strip(), current_user.id)
     result = await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))
     s = result.scalar_one_or_none()
     if s:
@@ -588,7 +588,7 @@ async def get_acciojobs_token(
     s = result.scalar_one_or_none()
     if not s or not s.encrypted_acciojobs_token:
         return AccioJobsTokenResponse(configured=False, hint="")
-    raw = decrypt(s.encrypted_acciojobs_token)
+    raw = decrypt_for_user(s.encrypted_acciojobs_token, current_user.id)
     hint = raw[:6] + "…" + raw[-4:] if len(raw) > 10 else "****"
     return AccioJobsTokenResponse(configured=True, hint=hint)
 
@@ -601,7 +601,7 @@ async def save_acciojobs_token(
 ):
     if not body.token.strip():
         raise HTTPException(status_code=400, detail="AccioJobs token is required")
-    encrypted = encrypt(body.token.strip())
+    encrypted = encrypt_for_user(body.token.strip(), current_user.id)
     result = await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))
     s = result.scalar_one_or_none()
     if s:
@@ -648,7 +648,7 @@ async def get_wellfound_token(
     s = result.scalar_one_or_none()
     if not s or not s.encrypted_wellfound_token:
         return WellfoundTokenResponse(configured=False, hint="")
-    raw = decrypt(s.encrypted_wellfound_token)
+    raw = decrypt_for_user(s.encrypted_wellfound_token, current_user.id)
     hint = raw[:6] + "…" + raw[-4:] if len(raw) > 10 else "****"
     return WellfoundTokenResponse(configured=True, hint=hint)
 
@@ -661,7 +661,7 @@ async def save_wellfound_token(
 ):
     if not body.token.strip():
         raise HTTPException(status_code=400, detail="Wellfound token is required")
-    encrypted = encrypt(body.token.strip())
+    encrypted = encrypt_for_user(body.token.strip(), current_user.id)
     result = await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))
     s = result.scalar_one_or_none()
     if s:
@@ -711,7 +711,7 @@ async def get_telegram_settings(
     s = result.scalar_one_or_none()
     if not s or not s.encrypted_telegram_bot_token:
         return TelegramSettingsResponse(configured=False, chat_id="", bot_token_hint="")
-    raw = decrypt(s.encrypted_telegram_bot_token)
+    raw = decrypt_for_user(s.encrypted_telegram_bot_token, current_user.id)
     hint = raw[:4] + "..." + raw[-4:] if len(raw) > 8 else "****"
     return TelegramSettingsResponse(configured=True, chat_id=s.telegram_chat_id or "", bot_token_hint=hint)
 
@@ -732,7 +732,7 @@ async def save_telegram_settings(
     if not body.bot_token.strip() or not body.chat_id.strip():
         raise HTTPException(status_code=400, detail="Both bot_token and chat_id are required")
     raw_token = body.bot_token.strip()
-    encrypted = encrypt(raw_token)
+    encrypted = encrypt_for_user(raw_token, current_user.id)
     result = await db.execute(select(LLMSettings).where(LLMSettings.user_id == current_user.id))
     s = result.scalar_one_or_none()
     if s:
@@ -790,7 +790,7 @@ async def verify_integration(
         if integration == "serpapi":
             if not s.encrypted_serpapi_key:
                 return {"ok": False, "status": "missing", "detail": "No SerpAPI key saved."}
-            key = decrypt(s.encrypted_serpapi_key)
+            key = decrypt_for_user(s.encrypted_serpapi_key, current_user.id)
             resp = await client.get("https://serpapi.com/account.json", params={"api_key": key})
             if resp.status_code == 200:
                 data = resp.json()
@@ -801,7 +801,7 @@ async def verify_integration(
         if integration == "telegram":
             if not s.encrypted_telegram_bot_token:
                 return {"ok": False, "status": "missing", "detail": "No Telegram bot token saved."}
-            tok = decrypt(s.encrypted_telegram_bot_token)
+            tok = decrypt_for_user(s.encrypted_telegram_bot_token, current_user.id)
             resp = await client.get(f"https://api.telegram.org/bot{tok}/getMe")
             if resp.status_code == 200 and resp.json().get("ok"):
                 uname = (resp.json().get("result") or {}).get("username", "bot")
@@ -811,7 +811,7 @@ async def verify_integration(
         if integration == "linkedin":
             if not s.encrypted_linkedin_cookie:
                 return {"ok": False, "status": "missing", "detail": "No LinkedIn li_at cookie saved."}
-            li_at = decrypt(s.encrypted_linkedin_cookie)
+            li_at = decrypt_for_user(s.encrypted_linkedin_cookie, current_user.id)
             resp = await client.get(
                 "https://www.linkedin.com/feed/",
                 headers={"Cookie": f"li_at={li_at}", "User-Agent": "Mozilla/5.0"},
@@ -823,7 +823,7 @@ async def verify_integration(
         if integration == "wellfound":
             if not s.encrypted_wellfound_token:
                 return {"ok": False, "status": "missing", "detail": "No Wellfound session saved."}
-            tok = decrypt(s.encrypted_wellfound_token)
+            tok = decrypt_for_user(s.encrypted_wellfound_token, current_user.id)
             headers = {"User-Agent": "Mozilla/5.0"}
             if "=" in tok:
                 headers["Cookie"] = tok
@@ -837,7 +837,7 @@ async def verify_integration(
         if integration == "acciojobs":
             if not s.encrypted_acciojobs_token:
                 return {"ok": False, "status": "missing", "detail": "No AccioJobs token saved."}
-            tok = decrypt(s.encrypted_acciojobs_token)
+            tok = decrypt_for_user(s.encrypted_acciojobs_token, current_user.id)
             if len(tok) >= 20:
                 return {"ok": True, "status": "saved", "detail": "AccioJobs token format looks valid."}
             return {"ok": False, "status": "invalid", "detail": "AccioJobs token looks too short."}

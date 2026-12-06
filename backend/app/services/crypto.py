@@ -26,9 +26,38 @@ def _get_fernet() -> Fernet:
     return Fernet(base64.urlsafe_b64encode(raw))
 
 
+def _get_user_fernet(user_id: object) -> Fernet:
+    raw = hashlib.sha256(f"{settings.encryption_key}:user:{user_id}".encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(raw))
+
+
+_USER_BOUND_PREFIX = "u1:"
+
+
 def encrypt(plain: str) -> str:
     return _get_fernet().encrypt(plain.encode()).decode()
 
 
 def decrypt(token: str) -> str:
     return _get_fernet().decrypt(token.encode()).decode()
+
+
+def encrypt_for_user(plain: str, user_id: object) -> str:
+    """Encrypt a secret bound cryptographically to a specific user_id."""
+    if not user_id:
+        raise ValueError("user_id is required for user-bound encryption")
+    ct = _get_user_fernet(user_id).encrypt(plain.encode()).decode()
+    return f"{_USER_BOUND_PREFIX}{ct}"
+
+
+def decrypt_for_user(token: str, user_id: object) -> str:
+    """
+    Decrypt a secret for a specific user_id.
+    User-bound ('u1:...') ciphertexts fail with InvalidToken if decrypted for any other user.
+    Legacy ciphertexts without the prefix fall back to the global key.
+    """
+    if token.startswith(_USER_BOUND_PREFIX):
+        if not user_id:
+            raise ValueError("user_id is required to decrypt user-bound secret")
+        return _get_user_fernet(user_id).decrypt(token[len(_USER_BOUND_PREFIX):].encode()).decode()
+    return decrypt(token)

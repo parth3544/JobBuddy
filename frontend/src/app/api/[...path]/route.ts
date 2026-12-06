@@ -31,11 +31,19 @@ async function proxy(
   const accept = req.headers.get("accept");
   const xff = req.headers.get("x-forwarded-for");
   const realIp = req.headers.get("x-real-ip");
+  const originHeader = req.headers.get("origin");
+  const refererHeader = req.headers.get("referer");
+  const secFetchSite = req.headers.get("sec-fetch-site");
+  const userAgent = req.headers.get("user-agent");
   if (contentType) headers.set("content-type", contentType);
   if (authorization) headers.set("authorization", authorization);
   if (accept) headers.set("accept", accept);
   if (xff) headers.set("x-forwarded-for", xff);
   if (realIp) headers.set("x-real-ip", realIp);
+  if (originHeader) headers.set("origin", originHeader);
+  if (refererHeader) headers.set("referer", refererHeader);
+  if (secFetchSite) headers.set("sec-fetch-site", secFetchSite);
+  if (userAgent) headers.set("user-agent", userAgent);
 
   const method = req.method.toUpperCase();
   const body =
