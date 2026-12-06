@@ -17,15 +17,37 @@ down_revision: Union[str, Sequence[str], None] = "n4b5c6d7e8f9"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-_USER_TABLES = (
+_DIRECT_USER_TABLES = (
     "user_profiles",
-    "saved_resumes",
-    "qa_pairs",
     "llm_settings",
     "job_search_configs",
     "queued_jobs",
     "applications",
 )
+
+# Child tables owned via profile_id -> user_profiles.id (no direct user_id column)
+_PROFILE_OWNED_TABLES = (
+    "saved_resumes",
+    "qa_pairs",
+)
+
+_ALL_RLS_TABLES = _DIRECT_USER_TABLES + _PROFILE_OWNED_TABLES
+
+_NO_USER_CONTEXT = "NULLIF(current_setting('app.current_user_id', true), '') IS NULL"
+_CURRENT_USER_UUID = "NULLIF(current_setting('app.current_user_id', true), '')::uuid"
+
+
+def _policy_predicate(table: str) -> str:
+    if table in _PROFILE_OWNED_TABLES:
+        return (
+            f"{_NO_USER_CONTEXT}\n"
+            f"                OR EXISTS (\n"
+            f"                    SELECT 1 FROM user_profiles\n"
+            f"                    WHERE user_profiles.id = {table}.profile_id\n"
+            f"                      AND user_profiles.user_id = {_CURRENT_USER_UUID}\n"
+            f"                )"
+        )
+    return f"{_NO_USER_CONTEXT}\n                OR user_id = {_CURRENT_USER_UUID}"
 
 
 def upgrade() -> None:
@@ -33,19 +55,18 @@ def upgrade() -> None:
     if bind.dialect.name != "postgresql":
         return
 
-    for table in _USER_TABLES:
+    for table in _ALL_RLS_TABLES:
+        predicate = _policy_predicate(table)
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
         op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
         op.execute(
             f"""
             CREATE POLICY {table}_user_isolation ON {table}
             USING (
-                NULLIF(current_setting('app.current_user_id', true), '') IS NULL
-                OR user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+                {predicate}
             )
             WITH CHECK (
-                NULLIF(current_setting('app.current_user_id', true), '') IS NULL
-                OR user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+                {predicate}
             );
             """
         )
@@ -56,7 +77,7 @@ def downgrade() -> None:
     if bind.dialect.name != "postgresql":
         return
 
-    for table in _USER_TABLES:
+    for table in _ALL_RLS_TABLES:
         op.execute(f"DROP POLICY IF EXISTS {table}_user_isolation ON {table};")
         op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY;")
         op.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY;")
