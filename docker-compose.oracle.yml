@@ -1,0 +1,18 @@
+# Run the heavy Celery + Playwright worker on an Oracle Cloud VM while keeping
+# the FastAPI API on Render.
+#
+# Usage on Oracle VM:
+#   cp .env.oracle.example .env.oracle   # fill in Render's DB, Redis, and keys
+#   docker compose -f docker-compose.oracle.yml up -d --build
+services:
+  oracle-worker:
+    build: ./backend
+    restart: unless-stopped
+    env_file:
+      - .env.oracle
+    environment:
+      LOW_MEMORY_MODE: "false"
+      WORKER_QUEUES: ${WORKER_QUEUES:-discovery,enrichment,ai}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      ENABLE_BEAT: ${ENABLE_BEAT:-true}
+    command: sh start-oracle-worker.sh

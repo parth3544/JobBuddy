@@ -57,6 +57,13 @@ celery_app = Celery(
 
 celery_app.conf.update(
     **({"broker_use_ssl": _SSL_OPTS, "redis_backend_use_ssl": _SSL_OPTS} if _SSL_OPTS else {}),
+    broker_connection_retry_on_startup=True,
+    broker_transport_options={
+        "visibility_timeout": 3600,
+        "socket_keepalive": True,
+        "health_check_interval": 30,
+    },
+    redis_socket_keepalive=True,
     task_serializer="json",
     accept_content=["json"],
     result_serializer="json",
