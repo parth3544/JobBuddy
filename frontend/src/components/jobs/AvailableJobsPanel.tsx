@@ -14,9 +14,8 @@ import { MatchButton } from "@/components/jobs/MatchButton";
 // Must match HOLD_PREFIX in backend/app/services/autopilot_policy.py
 const AUTOPILOT_HOLD_PREFIX = "Autopilot held: ";
 
-// Jobs per request. The server filters, sorts and pages; the list loads the
-// next page when you scroll near the end (see the sentinel below).
-const PAGE_SIZE = 30;
+// Jobs per page (20 max per view). Server filters, sorts, and pages.
+const PAGE_SIZE = 20;
 const EMPTY_FACETS: QueuePage["facets"] = { sources: [], locations: [], levels: [], unscored: 0 };
 const QUEUE_CACHE_TTL_MS = 5 * 60_000;
 const QUEUE_STORAGE_KEY = "jb_queue_cache_v1";
@@ -110,12 +109,11 @@ export function AvailableJobsPanel() {
   const [searchStatus, setSearchStatus] = useState<SearchStatus | null>(null);
   const [showFilters, setShowFilters] = useState(false);
   const [total, setTotal]         = useState(0);
+  const [page, setPage]           = useState(1);
   const [facets, setFacets]       = useState<QueuePage["facets"]>(EMPTY_FACETS);
-  const [loadingMore, setLoadingMore] = useState(false);
   const debouncedQuery = useDebounced(searchQuery.trim(), 300);
-  // Ignore responses from an older filter set that arrive late.
+  // Ignore responses from an older filter/page set that arrive late.
   const requestSeq = useRef(0);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [applyingIds, setApplyingIds] = useState<Set<string>>(new Set());
   const [statusFilter, setStatusFilter] = useState<string>("queued");
   const [scanningAll, setScanningAll] = useState(false);
@@ -171,6 +169,8 @@ export function AvailableJobsPanel() {
     levelFilter,
     sortBy,
   ]);
+  const prevFilterKeyRef = useRef(filterKey);
+  const cacheKey = JSON.stringify([filterKey, page]);
 
   const fetchPage = useCallback((offset: number) => api.jobs.getQueuePage({
     status: statusFilter,
@@ -215,9 +215,9 @@ export function AvailableJobsPanel() {
           });
         }
         if (removed > 0) setTotal((t) => Math.max(0, t - removed));
-        const cur = _queueCache.get(filterKey);
+        const cur = _queueCache.get(cacheKey);
         if (cur) {
-          _queueCache.set(filterKey, {
+          _queueCache.set(cacheKey, {
             ...cur,
             items: next,
             total: Math.max(0, cur.total - removed),
@@ -227,13 +227,14 @@ export function AvailableJobsPanel() {
         return next;
       });
     } catch { /* keep cached rows on transient sync error */ }
-  }, [filterKey, statusFilter]);
+  }, [cacheKey, statusFilter]);
 
-  /** First page for the current filters: hydrates from cache + syncs statuses only when fresh. */
-  const load = useCallback((forceRefresh = false) => {
+  /** Current page for the active filters: hydrates from cache + syncs statuses only when fresh. */
+  const load = useCallback((forceRefresh = false, targetPage = page) => {
     const seq = ++requestSeq.current;
+    const key = JSON.stringify([filterKey, targetPage]);
     _hydrateStorageCache();
-    const cached = !forceRefresh ? _queueCache.get(filterKey) : undefined;
+    const cached = !forceRefresh ? _queueCache.get(key) : undefined;
     if (cached && Date.now() - cached.cachedAt < QUEUE_CACHE_TTL_MS) {
       setJobs(cached.items);
       setTotal(cached.total);
@@ -244,13 +245,13 @@ export function AvailableJobsPanel() {
     }
 
     setLoading(true);
-    fetchPage(0)
+    fetchPage((targetPage - 1) * PAGE_SIZE)
       .then((res) => {
         if (seq !== requestSeq.current) return;
         setJobs(res.items);
         setTotal(res.total);
         setFacets(res.facets);
-        _queueCache.set(filterKey, {
+        _queueCache.set(key, {
           items: res.items,
           total: res.total,
           facets: res.facets,
@@ -260,36 +261,34 @@ export function AvailableJobsPanel() {
       })
       .catch(() => {})
       .finally(() => { if (seq === requestSeq.current) setLoading(false); });
-  }, [fetchPage, filterKey, syncCachedStatuses]);
+  }, [fetchPage, filterKey, page, syncCachedStatuses]);
 
-  /** Next page, appended. Called by the scroll sentinel and the "Load more" button. */
-  const loadMore = useCallback(() => {
-    if (loading || loadingMore || jobs.length >= total) return;
-    const seq = requestSeq.current;
-    setLoadingMore(true);
-    fetchPage(jobs.length)
-      .then((res) => {
-        if (seq !== requestSeq.current) return;
-        setJobs((prev) => {
-          const have = new Set(prev.map((j) => j.id));
-          const merged = [...prev, ...res.items.filter((j) => !have.has(j.id))];
-          const cur = _queueCache.get(filterKey);
-          _queueCache.set(filterKey, {
-            items: merged,
-            total: res.total,
-            facets: cur?.facets ?? res.facets,
-            cachedAt: Date.now(),
-          });
-          _persistStorageCache();
-          return merged;
-        });
-        setTotal(res.total);
-      })
-      .catch(() => {})
-      .finally(() => setLoadingMore(false));
-  }, [fetchPage, filterKey, jobs.length, total, loading, loadingMore]);
+  useEffect(() => {
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      setSelected(new Set());
+      if (page !== 1) {
+        setPage(1);
+        return;
+      }
+    }
+    load(false, page);
+  }, [filterKey, page, load]);
 
-  useEffect(() => { load(); }, [load]);
+  function goToPage(nextPage: number) {
+    const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const clamped = Math.max(1, Math.min(nextPage, totalPages));
+    if (clamped === page) return;
+    setSelected(new Set());
+    setPage(clamped);
+    if (
+      typeof window !== "undefined" &&
+      typeof window.scrollTo === "function" &&
+      !/jsdom/i.test(window.navigator?.userAgent || "")
+    ) {
+      try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch { /* ignore */ }
+    }
+  }
 
   // Load secondary metadata one by one after the primary job list starts/finishes
   useEffect(() => {
@@ -311,28 +310,16 @@ export function AvailableJobsPanel() {
     };
   }, []);
 
-  // Load the next page when the end of the list scrolls into view.
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => { if (entries.some((e) => e.isIntersecting)) loadMore(); },
-      { rootMargin: "600px 0px" },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [loadMore]);
-
   /** Remove jobs from the loaded list and keep the total in step. */
   function dropJobs(ids: Set<string>) {
     setJobs((prev) => {
       const next = prev.filter((j) => !ids.has(j.id));
       const dropped = prev.length - next.length;
       setTotal((t) => Math.max(0, t - dropped));
-      const cur = _queueCache.get(filterKey);
+      const cur = _queueCache.get(cacheKey);
       _queueCache.clear();
       if (cur) {
-        _queueCache.set(filterKey, {
+        _queueCache.set(cacheKey, {
           ...cur,
           items: next,
           total: Math.max(0, cur.total - dropped),
@@ -340,6 +327,9 @@ export function AvailableJobsPanel() {
         });
       }
       _persistStorageCache();
+      if (next.length === 0 && page > 1) {
+        setPage((p) => Math.max(1, p - 1));
+      }
       return next;
     });
   }
@@ -1175,27 +1165,42 @@ export function AvailableJobsPanel() {
         })}
       </div>
 
-      {/* Load more: the sentinel triggers it on scroll; the button is the fallback. */}
-      {jobs.length > 0 && (
-        <div className="flex flex-col items-center gap-2 pt-4 mt-2 border-t border-gray-100 text-sm text-gray-600">
-          <span>
-            Showing <strong>{jobs.length}</strong> of <strong>{total}</strong>
-          </span>
-          {jobs.length < total && (
-            <>
-              <div ref={sentinelRef} aria-hidden="true" className="h-px w-full" />
-              <button
-                type="button"
-                onClick={loadMore}
-                disabled={loadingMore}
-                className="h-10 px-4 rounded-control border border-line-2 bg-surface text-ink font-semibold hover:bg-surface-2 disabled:opacity-50"
-              >
-                {loadingMore ? "Loading…" : "Load more jobs"}
-              </button>
-            </>
-          )}
-        </div>
-      )}
+      {/* Pagination: max 20 jobs per page */}
+      {jobs.length > 0 && (() => {
+        const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+        const startIdx = (page - 1) * PAGE_SIZE + 1;
+        const endIdx = Math.min(total, (page - 1) * PAGE_SIZE + jobs.length);
+        return (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 mt-2 border-t border-gray-100 text-sm text-gray-600">
+            <span>
+              Showing <strong>{startIdx}–{endIdx}</strong> of <strong>{total}</strong>
+            </span>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => goToPage(page - 1)}
+                  disabled={loading || page <= 1}
+                  className="h-9 px-3.5 rounded-control border border-line-2 bg-surface text-ink font-semibold hover:bg-surface-2 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span className="px-2 text-xs sm:text-sm font-medium text-ink-2">
+                  Page <strong>{page}</strong> of <strong>{totalPages}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => goToPage(page + 1)}
+                  disabled={loading || page >= totalPages}
+                  className="h-9 px-3.5 rounded-control border border-line-2 bg-surface text-ink font-semibold hover:bg-surface-2 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* HR Email Draft Modal */}
       {draftModal && (

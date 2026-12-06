@@ -246,6 +246,14 @@ export interface BlockedFieldsResponse {
   paused_job_count: number;
 }
 
+export interface DashboardSummary {
+  applications: Application[];
+  stats: QueueStats;
+  blocked_questions_count: number;
+  paused_job_count: number;
+  auto_pilot_enabled: boolean;
+}
+
 export interface ATSAnalysisResult {
   url: string;
   page_title: string | null;
@@ -399,6 +407,7 @@ export function clearApiPreloadCache() {
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem("jb_queue_cache_v1");
+      window.localStorage.removeItem("jb_dashboard_cache_v1");
     } catch { /* ignore */ }
   }
 }
@@ -406,13 +415,14 @@ export function clearApiPreloadCache() {
 export function preloadAppData() {
   if (typeof window === "undefined" || !localStorage.getItem("auth_token")) return;
   const targets = [
-    "/jobs/queue/page?status=queued&match_config_location=true&level=__config__&order=best&offset=0&limit=30",
+    "/jobs/queue/page?status=queued&match_config_location=true&level=__config__&order=best&offset=0&limit=20",
+    "/jobs/dashboard",
     "/jobs/config",
     "/jobs/blocked-fields",
     "/jobs/search-status",
     "/jobs/queue/stats",
     "/profile/",
-    "/history?limit=50&offset=0&slim=true",
+    "/history?limit=100&offset=0&slim=true",
     "/settings/llm",
   ];
   void (async () => {
@@ -760,7 +770,7 @@ export const api = {
       qs.set("level", p.level ?? "__config__");
       qs.set("order", p.order ?? "best");
       qs.set("offset", String(p.offset ?? 0));
-      qs.set("limit", String(p.limit ?? 30));
+      qs.set("limit", String(p.limit ?? 20));
       return request<QueuePage>(`/jobs/queue/page?${qs.toString()}`);
     },
     /** Sync only status/score fields for already-cached job IDs. */
@@ -784,6 +794,7 @@ export const api = {
     /** One job with its full description. */
     getJob: (id: string) => request<QueuedJobItem>(`/jobs/queue/${id}`),
     getStats: () => request<QueueStats>("/jobs/queue/stats"),
+    getDashboard: () => request<DashboardSummary>("/jobs/dashboard"),
     markDone: (id: string) => request<void>(`/jobs/queue/${id}/done`, { method: "POST" }),
     markFailed: (id: string, reason?: string) =>
       request<void>(`/jobs/queue/${id}/failed?reason=${encodeURIComponent(reason ?? "Manually failed")}`, { method: "POST" }),

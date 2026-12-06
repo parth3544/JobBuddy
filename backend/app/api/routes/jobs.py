@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, delete, func
+from sqlalchemy.orm import defer, load_only
 
 from app.database import get_db
 from app.api.deps import get_current_user
@@ -679,7 +680,7 @@ async def queue_page(
     level: str = "__config__",
     order: str = "best",
     offset: int = 0,
-    limit: int = 30,
+    limit: int = 20,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -933,38 +934,47 @@ async def bulk_queue_jobs(
     return {"added": added, "skipped": skipped}
 
 
+async def _compute_queue_stats(current_user: User, db: AsyncSession) -> QueueStats:
+    from app.services.cache import user_cache_get, user_cache_set
+    uid = str(current_user.id)
+    cached = await user_cache_get(uid, "queue_stats")
+    if cached is not None:
+        return QueueStats(**cached)
+
+    async def _fetch_counts() -> dict[str, int]:
+        rows = (
+            await db.execute(
+                select(QueuedJob.status, func.count())
+                .where(QueuedJob.user_id == current_user.id)
+                .group_by(QueuedJob.status)
+            )
+        ).all()
+        c: dict[str, int] = {
+            "queued": 0, "applying": 0, "done": 0,
+            "failed": 0, "skipped": 0, "paused": 0, "pending_enrichment": 0,
+        }
+        for st, n in rows:
+            if st in c:
+                c[st] = n
+        return c
+
+    counts = await _fetch_counts()
+    if counts["applying"] > 0:
+        await _recover_stale_applying(db, current_user.id)
+        counts = await _fetch_counts()
+
+    total = sum(counts.values())
+    resp = QueueStats(total=total, **counts)
+    await user_cache_set(uid, "queue_stats", resp.model_dump(), ttl_sec=45)
+    return resp
+
+
 @router.get("/queue/stats", response_model=QueueStats)
 async def queue_stats(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.services.cache import user_cache_get, user_cache_set
-    uid = str(current_user.id)
-    cached = await user_cache_get(uid, "queue_stats")
-    if cached is not None:
-        return cached
-
-    await _recover_stale_applying(db, current_user.id)
-    # GROUP BY in SQL: the old version loaded every row (with descriptions) to count them.
-    rows = (
-        await db.execute(
-            select(QueuedJob.status, func.count())
-            .where(QueuedJob.user_id == current_user.id)
-            .group_by(QueuedJob.status)
-        )
-    ).all()
-    counts: dict[str, int] = {
-        "queued": 0, "applying": 0, "done": 0,
-        "failed": 0, "skipped": 0, "paused": 0, "pending_enrichment": 0,
-    }
-    total = 0
-    for st, n in rows:
-        total += n
-        if st in counts:
-            counts[st] = n
-    resp = QueueStats(total=total, **counts)
-    await user_cache_set(uid, "queue_stats", resp.model_dump(), ttl_sec=45)
-    return resp
+    return await _compute_queue_stats(current_user, db)
 
 
 @router.get("/queue/{job_id}", response_model=QueuedJobResponse)
@@ -997,7 +1007,9 @@ async def get_blocked_fields(
         return cached
 
     result = await db.execute(
-        select(QueuedJob).where(
+        select(QueuedJob)
+        .options(load_only(QueuedJob.id, QueuedJob.blocked_fields))
+        .where(
             QueuedJob.user_id == current_user.id,
             QueuedJob.status == "paused",
             QueuedJob.blocked_fields.isnot(None),
@@ -1105,6 +1117,68 @@ async def get_blocked_fields(
     return payload
 
 
+class DashboardSummaryResponse(BaseModel):
+    applications: list[dict]
+    stats: QueueStats
+    blocked_questions_count: int
+    paused_job_count: int
+    auto_pilot_enabled: bool
+
+
+@router.get("/dashboard", response_model=DashboardSummaryResponse)
+async def get_dashboard_summary(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Single-round-trip summary for the Today / Home dashboard."""
+    from app.models.application import Application
+    from app.api.routes.history import _slim as _slim_application
+    from app.services.cache import user_cache_get, user_cache_set
+
+    uid = str(current_user.id)
+    cached = await user_cache_get(uid, "dashboard")
+    if cached is not None:
+        return cached
+
+    apps = (
+        await db.execute(
+            select(Application)
+            .where(Application.user_id == current_user.id)
+            .order_by(desc(Application.created_at))
+            .limit(100)
+            .options(defer(Application.ai_answers))
+        )
+    ).scalars().all()
+
+    stats = await _compute_queue_stats(current_user, db)
+
+    if stats.paused > 0:
+        blocked = await get_blocked_fields(current_user=current_user, db=db)
+        blocked_count = len(blocked.get("blocked_questions") or [])
+        paused_count = int(blocked.get("paused_job_count") or 0)
+    else:
+        blocked_count = 0
+        paused_count = 0
+
+    autopilot = (
+        await db.execute(
+            select(JobSearchConfig.auto_pilot_enabled).where(
+                JobSearchConfig.user_id == current_user.id
+            )
+        )
+    ).scalar_one_or_none()
+
+    payload = {
+        "applications": [_slim_application(a) for a in apps],
+        "stats": stats.model_dump(),
+        "blocked_questions_count": blocked_count,
+        "paused_job_count": paused_count,
+        "auto_pilot_enabled": bool(autopilot),
+    }
+    await user_cache_set(uid, "dashboard", payload, ttl_sec=45)
+    return payload
+
+
 class ResolveBlockedFieldBody(BaseModel):
     question: str
 
@@ -1126,7 +1200,9 @@ async def resolve_blocked_field(
         return {"resolved_jobs": 0, "unblocked_jobs": 0, "unblocked_job_ids": []}
 
     result = await db.execute(
-        select(QueuedJob).where(
+        select(QueuedJob)
+        .options(load_only(QueuedJob.id, QueuedJob.blocked_fields))
+        .where(
             QueuedJob.user_id == current_user.id,
             QueuedJob.status == "paused",
             QueuedJob.blocked_fields.isnot(None),

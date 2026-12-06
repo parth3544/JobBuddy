@@ -128,7 +128,8 @@ export function NavBar() {
       router.prefetch?.(href);
     }
     router.prefetch?.("/ats-checker");
-    preloadAppData();
+    const timer = setTimeout(() => preloadAppData(), 600);
+    return () => clearTimeout(timer);
   }, [isAuthenticated, router]);
 
   useEffect(() => {

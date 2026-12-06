@@ -235,11 +235,37 @@ describe("preloadAppData deduplication", () => {
     );
 
     preloadAppData();
-    const pagePromise = request("/jobs/queue/page?status=queued&match_config_location=true&level=__config__&order=best&offset=0&limit=30");
+    const pagePromise = request("/jobs/queue/page?status=queued&match_config_location=true&level=__config__&order=best&offset=0&limit=20");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     resolveFirst({ ok: true, status: 200, json: async () => ({ items: [], total: 0 }) });
     const data = await pagePromise;
     expect(data).toEqual({ items: [], total: 0 });
+  });
+
+  it("requests /jobs/dashboard via api.jobs.getDashboard and clears dashboard cache on logout", async () => {
+    localStorage.setItem("auth_token", "tok");
+    localStorage.setItem("jb_dashboard_cache_v1", JSON.stringify({ data: { readyJobs: 3 } }));
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        applications: [],
+        stats: { queued: 3, applying: 0, done: 0, failed: 0, skipped: 0, paused: 0, pending_enrichment: 0, total: 3 },
+        blocked_questions_count: 0,
+        paused_job_count: 0,
+        auto_pilot_enabled: true,
+      }),
+    });
+
+    const summary = await api.jobs.getDashboard();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/jobs/dashboard",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer tok" }) })
+    );
+    expect(summary.stats.queued).toBe(3);
+
+    clearApiPreloadCache();
+    expect(localStorage.getItem("jb_dashboard_cache_v1")).toBeNull();
   });
 });

@@ -209,6 +209,9 @@ async def trigger_apply(
     await db.commit()
     await db.refresh(application)
 
+    from app.services.cache import invalidate_user_cache
+    await invalidate_user_cache(str(current_user.id))
+
     low_conf = [a.label for a in agent_answers if a.confidence < LOW_CONFIDENCE_THRESHOLD]
 
     return ApplyResponse(

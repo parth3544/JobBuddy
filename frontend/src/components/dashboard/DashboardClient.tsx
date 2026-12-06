@@ -9,15 +9,54 @@
  */
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, Application, JobSearchConfig, QueueStats } from "@/lib/api";
+import { api, Application, DashboardSummary } from "@/lib/api";
 import { StatusBadge } from "@/components/StatusBadge";
 
 interface HomeData {
   apps: Application[];
-  stats: QueueStats | null;
+  readyJobs: number;
   questions: number;
   pausedJobs: number;
-  config: JobSearchConfig | null;
+  autopilotOn: boolean;
+}
+
+const DASHBOARD_CACHE_KEY = "jb_dashboard_cache_v1";
+
+function readCachedDashboard(): HomeData | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { email?: string; data?: HomeData; savedAt?: number };
+    const currentEmail = window.localStorage.getItem("user_email") || "";
+    if ((parsed.email || "") !== currentEmail) return null;
+    if (!parsed.data || typeof parsed.savedAt !== "number") return null;
+    if (Date.now() - parsed.savedAt > 15 * 60_000) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedDashboard(data: HomeData): void {
+  if (typeof window === "undefined") return;
+  try {
+    const email = window.localStorage.getItem("user_email") || "";
+    window.localStorage.setItem(
+      DASHBOARD_CACHE_KEY,
+      JSON.stringify({ email, data, savedAt: Date.now() })
+    );
+  } catch { /* ignore quota errors */ }
+}
+
+function fromSummary(summary: DashboardSummary): HomeData {
+  return {
+    apps: Array.isArray(summary.applications) ? summary.applications : [],
+    readyJobs: summary.stats?.queued ?? 0,
+    questions: summary.blocked_questions_count ?? 0,
+    pausedJobs: summary.paused_job_count ?? 0,
+    autopilotOn: !!summary.auto_pilot_enabled,
+  };
 }
 
 function isToday(iso: string | undefined) {
@@ -39,23 +78,70 @@ function shortDate(iso: string) {
 
 export default function DashboardPage() {
   const [data, setData] = useState<HomeData | null>(null);
+  const [slowLoad, setSlowLoad] = useState(false);
 
   useEffect(() => {
-    Promise.all([
-      // slim: counts and the recent list do not need the sent answers.
-      api.history.list(100, 0, true).catch(() => [] as Application[]),
-      api.jobs.getStats().catch(() => null),
-      api.jobs.getBlockedFields().catch(() => null),
-      api.jobs.getConfig().catch(() => null),
-    ]).then(([apps, stats, blocked, config]) =>
-      setData({
-        apps: Array.isArray(apps) ? apps : [],
-        stats,
-        questions: blocked?.blocked_questions?.length ?? 0,
-        pausedJobs: blocked?.paused_job_count ?? 0,
-        config,
+    let active = true;
+    const cached = readCachedDashboard();
+    if (cached) {
+      setData(cached);
+    }
+
+    const slowTimer = setTimeout(() => {
+      if (active) setSlowLoad(true);
+    }, 3500);
+
+    const applyAndCache = (next: HomeData) => {
+      if (!active) return;
+      setData(next);
+      writeCachedDashboard(next);
+    };
+
+    const loadFallback = async () => {
+      if (typeof window !== "undefined" && !localStorage.getItem("auth_token")) return;
+      const next: HomeData = cached ?? {
+        apps: [],
+        readyJobs: 0,
+        questions: 0,
+        pausedJobs: 0,
+        autopilotOn: false,
+      };
+      await Promise.allSettled([
+        api.history.list(100, 0, true).then((apps) => {
+          next.apps = Array.isArray(apps) ? apps : [];
+          applyAndCache({ ...next });
+        }),
+        api.jobs.getStats().then((stats) => {
+          next.readyJobs = stats?.queued ?? 0;
+          applyAndCache({ ...next });
+        }),
+        api.jobs.getBlockedFields().then((blocked) => {
+          next.questions = blocked?.blocked_questions?.length ?? 0;
+          next.pausedJobs = blocked?.paused_job_count ?? 0;
+          applyAndCache({ ...next });
+        }),
+        api.jobs.getConfig().then((cfg) => {
+          next.autopilotOn = !!cfg?.auto_pilot_enabled;
+          applyAndCache({ ...next });
+        }),
+      ]);
+      applyAndCache({ ...next });
+    };
+
+    api.jobs
+      .getDashboard()
+      .then((summary) => {
+        applyAndCache(fromSummary(summary));
       })
-    );
+      .catch(() => loadFallback())
+      .finally(() => {
+        clearTimeout(slowTimer);
+      });
+
+    return () => {
+      active = false;
+      clearTimeout(slowTimer);
+    };
   }, []);
 
   const loading = data === null;
@@ -65,12 +151,13 @@ export default function DashboardPage() {
   const toCheck = (data?.apps ?? []).filter((a) => a.status === "review").length;
   const questions = data?.questions ?? 0;
   const pausedJobs = data?.pausedJobs ?? 0;
-  const autopilotOn = !!data?.config?.auto_pilot_enabled;
-  const readyJobs = data?.stats?.queued ?? 0;
+  const autopilotOn = !!data?.autopilotOn;
+  const readyJobs = data?.readyJobs ?? 0;
   const recent = (data?.apps ?? []).slice(0, 6);
   const isNewUser = !loading && (data?.apps.length ?? 0) === 0;
 
   const dateLabel = new Date().toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+  const loadingHint = slowLoad ? "Waking up server…" : "Loading…";
 
   return (
     <div className="space-y-10">
@@ -91,7 +178,7 @@ export default function DashboardPage() {
           </p>
           <p className="text-sm text-ink-2 mt-4 max-w-[34ch]">
             {loading
-              ? "Loading…"
+              ? loadingHint
               : autopilotOn
                 ? `${week} this week. Autopilot runs at 9:00 and 21:00 UTC on safe job forms.`
                 : `${week} this week. Turn on smart autopilot to apply on safe job forms for you.`}
@@ -115,7 +202,7 @@ export default function DashboardPage() {
           </p>
           <p className="text-sm text-ink-2 mt-4 max-w-[34ch]">
             {loading
-              ? "Loading…"
+              ? loadingHint
               : questions > 0
                 ? `${questions === 1 ? "1 question holds" : `${questions} questions hold`} ${pausedJobs} ${pausedJobs === 1 ? "job" : "jobs"}. Answer once, and JobBuddy reuses it on later jobs.`
                 : "Nothing is waiting for you. New questions show up here."}

@@ -78,7 +78,7 @@ describe("AvailableJobsPanel server paging & mobile Auto-Apply", () => {
   function serveJobs(all: QueuedJobItem[]) {
     (api.jobs.getQueuePage as ReturnType<typeof vi.fn>).mockImplementation(async (p: QueuePageParams) => {
       const offset = p.offset ?? 0;
-      const limit = p.limit ?? 30;
+      const limit = p.limit ?? 20;
       return {
         items: all.slice(offset, offset + limit),
         total: all.length,
@@ -89,7 +89,7 @@ describe("AvailableJobsPanel server paging & mobile Auto-Apply", () => {
     });
   }
 
-  it("loads the first page from the server, then the next page on Load more", async () => {
+  it("loads 20 jobs max per page and navigates with Next / Previous", async () => {
     serveJobs(Array.from({ length: 45 }, (_, i) => makeJob(i + 1)));
 
     render(<AvailableJobsPanel />);
@@ -97,19 +97,26 @@ describe("AvailableJobsPanel server paging & mobile Auto-Apply", () => {
     await waitFor(() => {
       expect(screen.getByText("Software Developer 1")).toBeInTheDocument();
     });
-    expect(screen.queryByText("Software Developer 31")).not.toBeInTheDocument();
+    expect(screen.getByText("Software Developer 20")).toBeInTheDocument();
+    expect(screen.queryByText("Software Developer 21")).not.toBeInTheDocument();
     expect(api.jobs.getQueuePage).toHaveBeenCalledWith(
-      expect.objectContaining({ offset: 0, limit: 30, status: "queued", order: "best" })
+      expect.objectContaining({ offset: 0, limit: 20, status: "queued", order: "best" })
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Load more jobs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
 
     await waitFor(() => {
-      expect(screen.getByText("Software Developer 31")).toBeInTheDocument();
+      expect(screen.getByText("Software Developer 21")).toBeInTheDocument();
     });
-    expect(screen.getByText("Software Developer 1")).toBeInTheDocument();
-    expect(api.jobs.getQueuePage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 30 }));
-    expect(screen.queryByRole("button", { name: "Load more jobs" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Software Developer 1")).not.toBeInTheDocument();
+    expect(api.jobs.getQueuePage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 20, limit: 20 }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Software Developer 1")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Software Developer 21")).not.toBeInTheDocument();
   });
 
   it("sends the search text to the server instead of filtering in the browser", async () => {
