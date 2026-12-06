@@ -125,16 +125,16 @@ def test_rls_migration_matches_schema_columns(monkeypatch):
         assert table in table_columns
         assert "user_id" in table_columns[table]
 
-    for table in mig._PROFILE_OWNED_TABLES:
+    for table in mig._PROFILE_SCOPED_TABLES:
         assert table in table_columns
         assert "profile_id" in table_columns[table]
         assert "user_id" not in table_columns[table]
 
     mig.upgrade()
     joined = "\n".join(executed)
-    for table in mig._PROFILE_OWNED_TABLES:
+    for table in mig._PROFILE_SCOPED_TABLES:
         policy_sql = next(s for s in executed if f"CREATE POLICY {table}_user_isolation" in s)
-        assert f"user_profiles.id = {table}.profile_id" in policy_sql
+        assert f"p.id = {table}.profile_id" in policy_sql
         assert "OR user_id =" not in policy_sql
     for table in mig._DIRECT_USER_TABLES:
         policy_sql = next(s for s in executed if f"CREATE POLICY {table}_user_isolation" in s)
@@ -143,4 +143,5 @@ def test_rls_migration_matches_schema_columns(monkeypatch):
 
     executed.clear()
     mig.downgrade()
-    assert len(executed) == 3 * len(mig._ALL_RLS_TABLES)
+    total_tables = len(mig._DIRECT_USER_TABLES) + len(mig._PROFILE_SCOPED_TABLES)
+    assert len(executed) == 3 * total_tables

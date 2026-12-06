@@ -25,29 +25,10 @@ _DIRECT_USER_TABLES = (
     "applications",
 )
 
-# Child tables owned via profile_id -> user_profiles.id (no direct user_id column)
-_PROFILE_OWNED_TABLES = (
+_PROFILE_SCOPED_TABLES = (
     "saved_resumes",
     "qa_pairs",
 )
-
-_ALL_RLS_TABLES = _DIRECT_USER_TABLES + _PROFILE_OWNED_TABLES
-
-_NO_USER_CONTEXT = "NULLIF(current_setting('app.current_user_id', true), '') IS NULL"
-_CURRENT_USER_UUID = "NULLIF(current_setting('app.current_user_id', true), '')::uuid"
-
-
-def _policy_predicate(table: str) -> str:
-    if table in _PROFILE_OWNED_TABLES:
-        return (
-            f"{_NO_USER_CONTEXT}\n"
-            f"                OR EXISTS (\n"
-            f"                    SELECT 1 FROM user_profiles\n"
-            f"                    WHERE user_profiles.id = {table}.profile_id\n"
-            f"                      AND user_profiles.user_id = {_CURRENT_USER_UUID}\n"
-            f"                )"
-        )
-    return f"{_NO_USER_CONTEXT}\n                OR user_id = {_CURRENT_USER_UUID}"
 
 
 def upgrade() -> None:
@@ -55,18 +36,46 @@ def upgrade() -> None:
     if bind.dialect.name != "postgresql":
         return
 
-    for table in _ALL_RLS_TABLES:
-        predicate = _policy_predicate(table)
+    for table in _DIRECT_USER_TABLES:
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
         op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
+        op.execute(f"DROP POLICY IF EXISTS {table}_user_isolation ON {table};")
         op.execute(
             f"""
             CREATE POLICY {table}_user_isolation ON {table}
             USING (
-                {predicate}
+                NULLIF(current_setting('app.current_user_id', true), '') IS NULL
+                OR user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
             )
             WITH CHECK (
-                {predicate}
+                NULLIF(current_setting('app.current_user_id', true), '') IS NULL
+                OR user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+            );
+            """
+        )
+
+    for table in _PROFILE_SCOPED_TABLES:
+        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
+        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
+        op.execute(f"DROP POLICY IF EXISTS {table}_user_isolation ON {table};")
+        op.execute(
+            f"""
+            CREATE POLICY {table}_user_isolation ON {table}
+            USING (
+                NULLIF(current_setting('app.current_user_id', true), '') IS NULL
+                OR EXISTS (
+                    SELECT 1 FROM user_profiles p
+                    WHERE p.id = {table}.profile_id
+                      AND p.user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+                )
+            )
+            WITH CHECK (
+                NULLIF(current_setting('app.current_user_id', true), '') IS NULL
+                OR EXISTS (
+                    SELECT 1 FROM user_profiles p
+                    WHERE p.id = {table}.profile_id
+                      AND p.user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+                )
             );
             """
         )
@@ -77,7 +86,7 @@ def downgrade() -> None:
     if bind.dialect.name != "postgresql":
         return
 
-    for table in _ALL_RLS_TABLES:
+    for table in (*_DIRECT_USER_TABLES, *_PROFILE_SCOPED_TABLES):
         op.execute(f"DROP POLICY IF EXISTS {table}_user_isolation ON {table};")
         op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY;")
         op.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY;")
