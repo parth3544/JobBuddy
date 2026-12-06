@@ -435,7 +435,7 @@ async def _load_queue_rows(
     elif not include_pending:
         q = q.where(QueuedJob.status != "pending_enrichment")
     if not need_description:
-        q = q.options(defer(QueuedJob.description))
+        q = q.options(defer(QueuedJob.description), defer(QueuedJob.celery_task_id))
     q = q.order_by(desc(QueuedJob.priority_score), desc(_freshness_col()))
     if limit is not None:
         q = q.limit(limit)
@@ -447,11 +447,24 @@ async def _load_queue_rows(
     cfg = (
         await db.execute(select(JobSearchConfig).where(JobSearchConfig.user_id == user.id))
     ).scalar_one_or_none()
-    prof = (
-        (await db.execute(select(UserProfile).where(UserProfile.user_id == user.id))).scalar_one_or_none()
-        if match_config_location
-        else None
-    )
+    prof = None
+    if match_config_location:
+        prof_row = (
+            await db.execute(
+                select(
+                    UserProfile.updated_at,
+                    UserProfile.structured_data,
+                    func.left(UserProfile.resume_text, 4000).label("resume_text"),
+                ).where(UserProfile.user_id == user.id)
+            )
+        ).first()
+        if prof_row is not None:
+            from types import SimpleNamespace as _SimpleNS
+            prof = _SimpleNS(
+                updated_at=prof_row.updated_at,
+                structured_data=prof_row.structured_data,
+                resume_text=prof_row.resume_text,
+            )
     applied_urls = {canonical_url(u) for u in applied_rows if u}
 
     seen_urls: set[str] = set()
@@ -492,15 +505,11 @@ async def _load_queue_rows(
         if cached and cached[0] == sig:
             kept_ids = cached[1]
         else:
-            if need_description or user_deg_rank is None:
-                desc_by_id = {j.id: getattr(j, "description", None) for j in jobs} if need_description else {}
-            else:
-                ids = [j.id for j in jobs]
-                desc_by_id = dict(
-                    (await db.execute(
-                        select(QueuedJob.id, QueuedJob.description).where(QueuedJob.id.in_(ids))
-                    )).all()
-                ) if ids else {}
+            desc_by_id = (
+                {j.id: getattr(j, "description", None) for j in jobs}
+                if need_description
+                else {}
+            )
 
             def _filter_by_cfg(items):
                 kept = set()
@@ -696,69 +705,98 @@ async def queue_page(
         return cached
 
     status_arg = status or None
-    jobs, cfg = await _load_queue_rows(
-        db, current_user, status_arg, False, match_config_location and status == "queued"
-    )
+    base_sub = f"{status}:{match_config_location}"
+    base = await user_cache_get(uid, "queue_base", base_sub)
+    if base is None:
+        jobs, cfg = await _load_queue_rows(
+            db,
+            current_user,
+            status_arg,
+            False,
+            match_config_location and status == "queued",
+            limit=800,
+        )
 
-    # Facets come from the full set, so dropdowns do not shrink as you filter.
-    levels_by_id = {j.id: _job_level(j) for j in jobs}
-    facets = {
-        "sources": sorted({j.source for j in jobs if j.source}),
-        "locations": sorted({c for c in (_primary_city(j.location) for j in jobs) if c}),
-        "levels": sorted(set(levels_by_id.values())),
-        "unscored": sum(1 for j in jobs if j.match_score is None),
-    }
+        # Facets come from the full set, so dropdowns do not shrink as you filter.
+        levels_by_id = {j.id: _job_level(j) for j in jobs}
+        facets = {
+            "sources": sorted({j.source for j in jobs if j.source}),
+            "locations": sorted({c for c in (_primary_city(j.location) for j in jobs) if c}),
+            "levels": sorted(set(levels_by_id.values())),
+            "unscored": sum(1 for j in jobs if j.match_score is None),
+        }
 
+        cfg_levels = list(cfg.experience_levels or []) if cfg else []
+        cfg_types = list(cfg.job_types or []) if cfg else []
+        base_items = []
+        for j in jobs:
+            item_dict = _job_to_response(j, with_description=False).model_dump()
+            item_dict["level"] = levels_by_id[j.id]
+            item_dict["priority_score"] = j.priority_score
+            item_dict["_job_type"] = _job_type(j)
+            item_dict["_primary_city"] = _primary_city(j.location)
+            item_dict["_fresh_ts"] = _freshness(j).timestamp()
+            item_dict["_salary_num"] = _salary_num(j.salary_text)
+            item_dict["_hay"] = " ".join([
+                j.job_title or "", j.company_name or "", j.location or "",
+                " ".join(j.skills or []),
+            ]).lower()
+            base_items.append(item_dict)
+
+        base = {
+            "items": base_items,
+            "facets": facets,
+            "cfg_levels": cfg_levels,
+            "cfg_types": cfg_types,
+        }
+        await user_cache_set(uid, "queue_base", base, ttl_sec=90, subkey=base_sub)
+
+    facets = base["facets"]
     allowed_levels: set[str] | None = None
     if level == "__config__":
-        cfg_levels = list(cfg.experience_levels or []) if cfg else []
+        cfg_levels = base["cfg_levels"]
         if cfg_levels:
             allowed_levels = set().union(*(_CONFIG_LEVEL_MAP.get(l, {l}) for l in cfg_levels))
-    cfg_types = set(cfg.job_types or []) if cfg else set()
+    cfg_types = set(base["cfg_types"])
     needle = q.strip().lower()
 
-    def keep(j: QueuedJob) -> bool:
-        lvl = levels_by_id[j.id]
+    def keep(item: dict) -> bool:
+        lvl = item["level"]
         if level == "__config__":
             if allowed_levels and lvl != "other" and lvl not in allowed_levels:
                 return False
         elif level and lvl != level:
             return False
-        if cfg_types and _job_type(j) not in cfg_types:
+        if cfg_types and item["_job_type"] not in cfg_types:
             return False
-        if source and (j.source or "") != source:
+        if source and (item.get("source") or "") != source:
             return False
-        if location and _primary_city(j.location) != location:
+        if location and item["_primary_city"] != location:
             return False
-        if verdict and j.match_verdict != verdict:
+        if verdict and item.get("match_verdict") != verdict:
             return False
-        if needle:
-            hay = " ".join([
-                j.job_title or "", j.company_name or "", j.location or "",
-                " ".join(j.skills or []),
-            ]).lower()
-            if needle not in hay:
-                return False
+        if needle and needle not in item["_hay"]:
+            return False
         return True
 
-    filtered = [j for j in jobs if keep(j)]
+    filtered = [it for it in base["items"] if keep(it)]
 
     if order == "newest":
-        filtered.sort(key=_freshness, reverse=True)
+        filtered.sort(key=lambda it: it["_fresh_ts"], reverse=True)
     elif order == "score":
-        filtered.sort(key=lambda j: (j.match_score is not None, j.match_score or 0, _freshness(j)), reverse=True)
+        filtered.sort(
+            key=lambda it: (it.get("match_score") is not None, it.get("match_score") or 0, it["_fresh_ts"]),
+            reverse=True,
+        )
     elif order == "salary":
-        filtered.sort(key=lambda j: (_salary_num(j.salary_text), _freshness(j)), reverse=True)
+        filtered.sort(key=lambda it: (it["_salary_num"], it["_fresh_ts"]), reverse=True)
     # "best": already priority_score DESC, COALESCE(posted_at, queued_at) DESC from SQL
 
-    page = filtered[offset: offset + limit]
-    items = []
-    for j in page:
-        r = _job_to_response(j, with_description=False)
-        r.level = levels_by_id[j.id]
-        r.priority_score = j.priority_score
-        items.append(r)
-    resp = QueuePageResponse(items=items, total=len(filtered), offset=offset, limit=limit, facets=facets)
+    page_items = [
+        QueuedJobResponse(**{k: v for k, v in it.items() if not k.startswith("_")})
+        for it in filtered[offset: offset + limit]
+    ]
+    resp = QueuePageResponse(items=page_items, total=len(filtered), offset=offset, limit=limit, facets=facets)
     await user_cache_set(uid, "queue_page", resp.model_dump(), ttl_sec=90, subkey=cache_sub)
     return resp
 

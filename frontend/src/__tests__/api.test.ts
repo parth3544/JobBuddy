@@ -3,7 +3,7 @@
  * No React dependencies — pure logic tests.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { authHeader, request, api } from "@/lib/api";
+import { authHeader, request, api, preloadAppData, clearApiPreloadCache } from "@/lib/api";
 
 // ─── authHeader ───────────────────────────────────────────────────────────────
 
@@ -211,5 +211,35 @@ describe("api.ats.check", () => {
     });
 
     await expect(api.ats.check({ resumeText: "short" })).rejects.toThrow("Could not parse this PDF.");
+  });
+});
+
+describe("preloadAppData deduplication", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    global.fetch = fetchMock;
+    localStorage.clear();
+    clearApiPreloadCache();
+  });
+
+  afterEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it("shares in-flight GET promise with request() so /jobs/queue/page is not fetched twice", async () => {
+    localStorage.setItem("auth_token", "tok");
+    let resolveFirst!: (val: unknown) => void;
+    fetchMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirst = resolve; })
+    );
+
+    preloadAppData();
+    const pagePromise = request("/jobs/queue/page?status=queued&match_config_location=true&level=__config__&order=best&offset=0&limit=30");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    resolveFirst({ ok: true, status: 200, json: async () => ({ items: [], total: 0 }) });
+    const data = await pagePromise;
+    expect(data).toEqual({ items: [], total: 0 });
   });
 });

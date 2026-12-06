@@ -25,9 +25,9 @@ def _ver_key(user_id: str) -> str:
     return f"jobbuddy:ver:{user_id}"
 
 
-def _build_key(user_id: str, ver: str, namespace: str, subkey: str) -> str:
+def _build_key(user_id: str, namespace: str, subkey: str) -> str:
     suffix = hashlib.sha1(subkey.encode("utf-8")).hexdigest()[:12] if subkey else "0"
-    return f"jb:v{ver}:u:{user_id}:{namespace}:{suffix}"
+    return f"jb:u:{user_id}:{namespace}:{suffix}"
 
 
 def _get_ver_sync(user_id: str) -> str:
@@ -38,23 +38,27 @@ def _get_ver_sync(user_id: str) -> str:
             return str(v)
     except Exception:
         pass
-    return _L1_VER.get(user_id, "1")
+    return _L1_VER.get(user_id, "0")
 
 
 def _cache_get_sync(user_id: str, namespace: str, subkey: str = "") -> Any | None:
-    ver = _get_ver_sync(user_id)
-    key = _build_key(user_id, ver, namespace, subkey)
+    key = _build_key(user_id, namespace, subkey)
+    l1_key = f"{_L1_VER.get(user_id, '0')}:{key}"
 
-    l1 = _L1.get(key)
+    l1 = _L1.get(l1_key)
     if l1 and l1[0] > time.monotonic():
         return l1[1]
 
     try:
-        raw = redis_client().get(key)
-        if raw is not None:
-            data = json.loads(raw)
-            _l1_put(key, data, min(20.0, 15.0))
-            return data
+        ver_raw, payload_raw = redis_client().mget([_ver_key(user_id), key])
+        ver = str(ver_raw) if ver_raw else "0"
+        _L1_VER[user_id] = ver
+        if payload_raw is not None:
+            envelope = json.loads(payload_raw)
+            if isinstance(envelope, dict) and envelope.get("_v") == ver and "d" in envelope:
+                data = envelope["d"]
+                _l1_put(f"{ver}:{key}", data, 15.0)
+                return data
     except Exception:
         pass
     return None
@@ -67,11 +71,12 @@ def _l1_put(key: str, data: Any, ttl_sec: float) -> None:
 
 
 def _cache_set_sync(user_id: str, namespace: str, value: Any, ttl_sec: int, subkey: str = "") -> None:
-    ver = _get_ver_sync(user_id)
-    key = _build_key(user_id, ver, namespace, subkey)
-    _l1_put(key, value, min(float(ttl_sec), 20.0))
+    ver = _L1_VER.get(user_id) or _get_ver_sync(user_id)
+    key = _build_key(user_id, namespace, subkey)
+    _l1_put(f"{ver}:{key}", value, min(float(ttl_sec), 20.0))
     try:
-        redis_client().set(key, json.dumps(value, default=str), ex=ttl_sec)
+        envelope = json.dumps({"_v": ver, "d": value}, default=str)
+        redis_client().set(key, envelope, ex=ttl_sec)
     except Exception:
         pass
 
@@ -82,8 +87,8 @@ def invalidate_user_cache_sync(user_id: str) -> None:
         new_ver = str(redis_client().incr(_ver_key(user_id)))
         _L1_VER[user_id] = new_ver
     except Exception:
-        cur = _L1_VER.get(user_id, "1")
-        _L1_VER[user_id] = str(int(cur) + 1) if cur.isdigit() else "2"
+        cur = _L1_VER.get(user_id, "0")
+        _L1_VER[user_id] = str(int(cur) + 1) if cur.isdigit() else "1"
     prefix = f":u:{user_id}:"
     for k in [k for k in _L1 if prefix in k]:
         _L1.pop(k, None)

@@ -438,11 +438,9 @@ def _country_alias(query: str) -> str | None:
 @lru_cache(maxsize=512)
 def _country_code_network(query: str) -> str | None:
     try:
-        resp = httpx.get(
+        resp = _get_http_client().get(
             "https://nominatim.openstreetmap.org/search",
             params={"q": query, "format": "json", "limit": 1, "addressdetails": 1},
-            headers={"User-Agent": "JobBuddy/1.0"},
-            timeout=5.0,
         )
         if resp.status_code == 200 and resp.json():
             cc = ((resp.json()[0].get("address") or {}).get("country_code") or "").lower()
@@ -460,7 +458,7 @@ def _match_remote_segment(
     if not rest or rest in _WORLDWIDE:
         return True, "ok"
 
-    user_cc = _country_code(cfg_loc)
+    user_cc = _country_code(cfg_loc, allow_network=allow_network)
     if rest in _REGIONS:
         if user_cc is None or user_cc in _REGIONS[rest]:
             return True, "ok"

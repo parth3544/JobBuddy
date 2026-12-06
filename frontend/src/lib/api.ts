@@ -420,14 +420,24 @@ export function preloadAppData() {
       if (!localStorage.getItem("auth_token")) break;
       const existing = _preloadCache.get(path);
       if (existing && existing.expiresAt > Date.now()) continue;
-      try {
+      if (_inflightGets.has(path)) {
+        try {
+          await _inflightGets.get(path);
+        } catch { /* ignore */ }
+        continue;
+      }
+      const p = (async () => {
         const res = await fetch(`${BASE}${path}`, {
           headers: { "Content-Type": "application/json", ...authHeader() },
         });
-        if (res.ok) {
-          const data = await res.json();
-          _preloadCache.set(path, { data, expiresAt: Date.now() + _PRELOAD_TTL_MS });
-        }
+        if (!res.ok) throw new Error(String(res.status));
+        const data = await res.json();
+        _preloadCache.set(path, { data, expiresAt: Date.now() + _PRELOAD_TTL_MS });
+        return data;
+      })().finally(() => { _inflightGets.delete(path); });
+      _inflightGets.set(path, p);
+      try {
+        await p;
       } catch { /* ignore background preload errors */ }
       await new Promise((r) => setTimeout(r, 120));
     }
